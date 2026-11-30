@@ -11,9 +11,27 @@ Written in Rust with [gpui](https://gpui.rs) through [GPUI Kit](https://gpui-kit
 - Keep any number of workspaces. Each has its own collections and environments.
 - Use environment variables in a request as `{{name}}`.
 - Export a collection or a whole workspace to one JSON file, and import it back.
-- Import from Postman (Collection v2.1), a Bruno collection folder (`.bru` and `.yml`), or a cURL command.
+- Import from Bruno (collection folder, ZIP export or single-file YAML export), Postman (Collection v2.1), or a cURL command.
 
 Edits save on their own, 0.4 seconds after you stop typing.
+
+Bruno's dynamic variables `{{$randomUUID}}`, `{{$timestamp}}`, `{{$isoTimestamp}}` and `{{$randomInt}}` are filled in when a request is sent. In the URL bar a variable shows in color when the selected environment defines it, and in red when it does not.
+
+## Look and keys
+
+Two themes from the Galaxy UI design: Galaxy (default) and Graphite. Switch with the button at the right of the top bar or from the View menu. The choice, the sidebar width and the request / response split are remembered.
+
+| Keys (Ctrl on Windows and Linux) | Action |
+| --- | --- |
+| ⌘ Enter | Send the request |
+| ⌘ N | New request |
+| ⇧ ⌘ N | New collection |
+| ⌘ O | Import |
+| ⇧ ⌘ E | Export the workspace |
+| ⌘ E | Environments |
+| Esc | Close a menu or dialog |
+
+Drag the line next to the sidebar, or between request and response, to resize.
 
 ## Run
 
@@ -34,7 +52,8 @@ src/ui/        gpui window: topbar, collection tree, request editor, response, d
   app.rs       state and actions (select, edit, send, import, export)
   view.rs      drawing
   kv_table.rs  the name / value table used for params, headers, form and variables
-src/theme.rs   colors, font and sizes in one place
+src/theme.rs   the Galaxy and Graphite palettes, fonts and sizes
+assets/fonts   Inter, Space Grotesk and JetBrains Mono, with their licenses
 src/backend/
   request.rs   fills in {{variables}}, builds the final request
   import/      turns Mars / Postman / Bruno / cURL into one tree shape
