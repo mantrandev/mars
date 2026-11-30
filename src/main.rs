@@ -13,12 +13,14 @@ fn window_icon() -> Option<Arc<image::RgbaImage>> {
 }
 
 fn main() {
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
+    gpui_kit::application().with_assets(ui::assets::MarsAssets).run(|cx| {
         gpui_kit::init(cx);
-        theme::apply(cx);
+        theme::load_fonts(cx);
+        theme::apply(theme::ThemeName::Galaxy, cx);
+        ui::menus::install(cx);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1200.), px(780.)), cx))),
-            window_min_size: Some(size(px(860.), px(520.))),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1440.), px(900.)), cx))),
+            window_min_size: Some(size(px(960.), px(600.))),
             titlebar: Some(TitlebarOptions { title: Some("Mars".into()), ..Default::default() }),
             app_id: Some("dev.mantran.mars".into()),
             icon: window_icon(),

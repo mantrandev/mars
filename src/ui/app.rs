@@ -6,6 +6,7 @@ use crate::backend::model::{
     AuthMode, BodyMode, Environment, EnvironmentInput, HttpResponse, ImportPayload, Item, ItemKind, KeyValue, Named, RequestData,
 };
 use crate::backend::request::{DEFAULT_TIMEOUT_MS, build_http_request};
+use crate::theme::{SIDEBAR_MAX, SIDEBAR_MIN, SIDEBAR_WIDTH, ThemeName};
 use crate::ui::kv_table::{KvChanged, KvTable};
 use gpui_kit::component::input::{EditorState, InputEvent, InputState, TextareaState};
 use gpui_kit::*;
@@ -24,13 +25,19 @@ pub type Submit = Rc<dyn Fn(&mut MarsApp, String, &mut Window, &mut Context<Mars
 pub struct MenuEntry {
     pub label: SharedString,
     pub danger: bool,
+    pub separated: bool,
     pub active: bool,
     pub run: Run,
 }
 
 impl MenuEntry {
     pub fn new(label: impl Into<SharedString>, run: impl Fn(&mut MarsApp, &mut Window, &mut Context<MarsApp>) + 'static) -> Self {
-        Self { label: label.into(), danger: false, active: false, run: Rc::new(run) }
+        Self { label: label.into(), danger: false, separated: false, active: false, run: Rc::new(run) }
+    }
+
+    pub fn separated(mut self) -> Self {
+        self.separated = true;
+        self
     }
 
     pub fn danger(mut self) -> Self {
@@ -42,6 +49,12 @@ impl MenuEntry {
         self.active = active;
         self
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Drag {
+    Sidebar,
+    Split,
 }
 
 pub struct Menu {
@@ -84,7 +97,7 @@ pub enum ResponseTab {
 }
 
 pub enum ResponseState {
-    Loading,
+    Loading(u64),
     Done(HttpResponse),
     Failed(String),
 }
@@ -125,6 +138,12 @@ pub struct MarsApp {
     pub env_draft_id: Option<i64>,
     pub inputs: Inputs,
     pub focus: FocusHandle,
+    pub theme: ThemeName,
+    pub sidebar_width: f32,
+    pub split: f32,
+    pub drag: Option<Drag>,
+    pub url_offset: std::cell::Cell<Pixels>,
+    next_send: u64,
     save_tasks: HashMap<i64, Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -171,14 +190,14 @@ impl MarsApp {
         };
         let inputs = Inputs {
             url: input("https://api.example.com/users or {{host}}/users", window, cx),
-            params: cx.new(|cx| KvTable::new("name", window, cx)),
-            headers: cx.new(|cx| KvTable::new("header", window, cx)),
+            params: cx.new(|cx| KvTable::new("name", "NAME", window, cx)),
+            headers: cx.new(|cx| KvTable::new("header", "NAME", window, cx)),
             body: editor(window, cx),
-            form: cx.new(|cx| KvTable::new("name", window, cx)),
+            form: cx.new(|cx| KvTable::new("name", "NAME", window, cx)),
             token: input("token", window, cx),
             username: input("username", window, cx),
             password: cx.new(|cx| InputState::new(window, cx).placeholder("password").masked(true)),
-            response_body: editor(window, cx),
+            response_body: cx.new(|cx| EditorState::new(window, cx).language("json").line_number(true).soft_wrap(true)),
             response_headers: editor(window, cx),
             curl: cx.new(|cx| {
                 TextareaState::new(window, cx)
@@ -186,7 +205,7 @@ impl MarsApp {
                     .placeholder("curl -X POST https://api.example.com/users -H 'Content-Type: application/json' -d '{...}'")
             }),
             env_name: input("environment name", window, cx),
-            env_variables: cx.new(|cx| KvTable::new("variable", window, cx)),
+            env_variables: cx.new(|cx| KvTable::new("variable", "VARIABLE", window, cx)),
         };
 
         let mut subscriptions = Vec::new();
@@ -195,6 +214,7 @@ impl MarsApp {
             InputEvent::PressEnter { .. } => this.send(window, cx),
             _ => {}
         }));
+        subscriptions.push(cx.observe(&inputs.url, |_, _, cx| cx.notify()));
         for state in [&inputs.token, &inputs.username, &inputs.password] {
             subscriptions.push(cx.subscribe_in(state, window, |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => this.sync_from_inputs(window, cx),
@@ -231,6 +251,12 @@ impl MarsApp {
             env_draft_id: None,
             inputs,
             focus: cx.focus_handle(),
+            theme: ThemeName::Galaxy,
+            sidebar_width: SIDEBAR_WIDTH,
+            split: 0.5,
+            drag: None,
+            url_offset: std::cell::Cell::new(Pixels::ZERO),
+            next_send: 0,
             save_tasks: HashMap::new(),
             _subscriptions: subscriptions,
         };
@@ -239,6 +265,15 @@ impl MarsApp {
     }
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.theme = self.db.setting("theme").and_then(|value| ThemeName::parse(&value)).unwrap_or(ThemeName::Galaxy);
+        crate::theme::apply(self.theme, cx);
+        if let Some(width) = self.db.setting("sidebar_width").and_then(|value| value.parse::<f32>().ok()) {
+            self.sidebar_width = width.clamp(SIDEBAR_MIN, SIDEBAR_MAX);
+        }
+        if let Some(split) = self.db.setting("split").and_then(|value| value.parse::<f32>().ok()) {
+            self.split = split.clamp(0.25, 0.75);
+        }
+        window.focus(&self.focus, cx);
         let Some(list) = self.report(self.db.list_workspaces()) else {
             return;
         };
@@ -248,6 +283,73 @@ impl MarsApp {
         if let Some(id) = id {
             self.switch_workspace(id, window, cx);
         }
+    }
+
+    pub fn set_theme(&mut self, theme: ThemeName, cx: &mut Context<Self>) {
+        self.theme = theme;
+        let _ = self.db.set_setting("theme", theme.key());
+        crate::theme::apply(theme, cx);
+        cx.notify();
+    }
+
+    pub fn drag_to(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag else {
+            return;
+        };
+        let x = f32::from(position.x);
+        match drag {
+            Drag::Sidebar => self.sidebar_width = x.clamp(SIDEBAR_MIN, SIDEBAR_MAX),
+            Drag::Split => {
+                let width = f32::from(window.viewport_size().width) - self.sidebar_width;
+                if width > 0. {
+                    self.split = ((x - self.sidebar_width) / width).clamp(0.25, 0.75);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn end_drag(&mut self, cx: &mut Context<Self>) {
+        match self.drag.take() {
+            Some(Drag::Sidebar) => {
+                let _ = self.db.set_setting("sidebar_width", &self.sidebar_width.to_string());
+            }
+            Some(Drag::Split) => {
+                let _ = self.db.set_setting("split", &self.split.to_string());
+            }
+            None => return,
+        }
+        cx.notify();
+    }
+
+    pub fn new_request_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.selected().map(|item| (item.collection_id, item.parent_id)).or(self.collections.first().map(|collection| (collection.id, None)));
+        match target {
+            Some((collection_id, parent_id)) => self.new_item(collection_id, parent_id, ItemKind::Request, window, cx),
+            None => self.new_collection(window, cx),
+        }
+    }
+
+    pub fn breadcrumb(&self) -> Vec<String> {
+        let Some(item) = self.selected() else {
+            return Vec::new();
+        };
+        let mut path = Vec::new();
+        let mut parent = item.parent_id;
+        while let Some(id) = parent {
+            match self.items.iter().find(|candidate| candidate.id == id) {
+                Some(folder) => {
+                    path.push(folder.name.clone());
+                    parent = folder.parent_id;
+                }
+                None => break,
+            }
+        }
+        if let Some(collection) = self.collections.iter().find(|collection| collection.id == item.collection_id) {
+            path.push(collection.name.clone());
+        }
+        path.reverse();
+        path
     }
 
     pub fn report<T>(&mut self, result: Result<T, String>) -> Option<T> {
@@ -414,8 +516,21 @@ impl MarsApp {
         self.edit_request(window, cx, |data| data.auth.mode = mode);
     }
 
+    pub fn copy_response(&mut self, cx: &mut Context<Self>) {
+        let Some(ResponseState::Done(response)) = self.selected_id.and_then(|id| self.responses.get(&id)) else {
+            return;
+        };
+        let text = match self.response_tab {
+            ResponseTab::Body => pretty(&response.body),
+            ResponseTab::Headers => response.headers.iter().map(|(name, value)| format!("{name}: {value}")).collect::<Vec<_>>().join("\n"),
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.notify_ok("Copied to the clipboard");
+        cx.notify();
+    }
+
     pub fn is_sending(&self) -> bool {
-        self.selected_id.is_some_and(|id| matches!(self.responses.get(&id), Some(ResponseState::Loading)))
+        self.selected_id.is_some_and(|id| matches!(self.responses.get(&id), Some(ResponseState::Loading(_))))
     }
 
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -433,11 +548,16 @@ impl MarsApp {
             self.environments.iter().find(|environment| Some(environment.id) == self.environment_id).map(|environment| environment.variables.clone()).unwrap_or_default();
         let request = build_http_request(&data, &variables, DEFAULT_TIMEOUT_MS);
         let client = self.client.clone();
-        self.responses.insert(id, ResponseState::Loading);
+        self.next_send += 1;
+        let token = self.next_send;
+        self.responses.insert(id, ResponseState::Loading(token));
         self.load_response(window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_executor().spawn(async move { http::send(&client, request) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
+                if !matches!(this.responses.get(&id), Some(ResponseState::Loading(current)) if *current == token) {
+                    return;
+                }
                 this.responses.insert(
                     id,
                     match result {
@@ -455,9 +575,21 @@ impl MarsApp {
         cx.notify();
     }
 
+    pub fn cancel_send(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.selected_id.filter(|id| matches!(self.responses.get(id), Some(ResponseState::Loading(_)))) else {
+            return false;
+        };
+        self.responses.remove(&id);
+        self.load_response(window, cx);
+        self.notify_ok("Request cancelled");
+        cx.notify();
+        true
+    }
+
     pub fn open_menu(&mut self, position: Point<Pixels>, entries: Vec<MenuEntry>, window: &mut Window, cx: &mut Context<Self>) {
         let viewport = window.viewport_size();
-        let height = px(entries.len() as f32 * 28. + 8.);
+        let separators = entries.iter().filter(|entry| entry.danger || entry.separated).count() as f32;
+        let height = px(entries.len() as f32 * 30. + separators * 9. + 12.);
         let x = position.x.min(viewport.width - px(crate::theme::MENU_WIDTH + 10.)).max(px(4.));
         let y = if position.y + height > viewport.height { (position.y - height).max(px(4.)) } else { position.y };
         self.menu = Some(Menu { position: point(x, y), entries });
@@ -614,7 +746,12 @@ impl MarsApp {
 
     pub fn delete_item(&mut self, item: &Item, cx: &mut Context<Self>) {
         let id = item.id;
-        self.confirm(format!("Delete \"{}\"?", item.name), cx, move |this, window, cx| {
+        let message = if item.kind == ItemKind::Folder {
+            format!("Delete folder \"{}\" and everything in it?", item.name)
+        } else {
+            format!("Delete request \"{}\"?", item.name)
+        };
+        self.confirm(message, cx, move |this, window, cx| {
             this.db.delete(Kind::Item, id)?;
             this.reload(window, cx);
             Ok(())

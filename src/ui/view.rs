@@ -1,11 +1,24 @@
 use crate::backend::db::Entity as Kind;
 use crate::backend::model::{AuthMode, BodyMode, Item, ItemKind, Named};
-use crate::theme::{BORDER, FONT_SIZE, GRID_STEP, MENU_WIDTH, PALETTE, SIDEBAR_WIDTH, SMALL, alpha, color, hard_shadow, hsla, method_color, mono_font, status_color};
-use crate::ui::app::{Dialog, METHODS, MarsApp, MenuEntry, RequestTab, ResponseState, ResponseTab};
-use crate::ui::widgets::{Tone, button, card, flag, kicker, select_box, tab};
+use crate::theme::{
+    DISPLAY_FONT, HEADER_HEIGHT, MENU_WIDTH, MONO_FONT, Palette, ROW_HEIGHT, STATUS_HEIGHT, TAB_HEIGHT, ThemeName, UI_FONT, dialog_shadow,
+    menu_shadow, method_label, palette,
+};
+use crate::ui::app::{Dialog, Drag, METHODS, MarsApp, MenuEntry, RequestTab, ResponseState, ResponseTab};
+use crate::ui::assets::{large_logo, small_logo};
+use crate::ui::widgets::{Tone, button, card, icon, icon_button, kicker, pill, select_box, select_text, tab, title};
 use gpui_kit::component::input::{Editor, Input, Textarea};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+
+const STARS: [(f32, f32, f32, u32, f32, f32); 5] = [
+    (1.2, 24., 36., 0xFFFFFF80, 260., 260.),
+    (1.2, 150., 110., 0xFFFFFF52, 340., 340.),
+    (1.6, 96., 190., 0xCDC3FF80, 420., 420.),
+    (1.2, 210., 60., 0xFFFFFF47, 380., 300.),
+    (1.6, 300., 250., 0xBED2F06B, 520., 480.),
+];
 
 fn format_size(bytes: usize) -> String {
     if bytes < 1024 {
@@ -17,87 +30,149 @@ fn format_size(bytes: usize) -> String {
     }
 }
 
-fn grid_paper() -> impl IntoElement {
+fn shortcut(key: &str) -> String {
+    if cfg!(target_os = "macos") { format!("⌘ {key}") } else { format!("Ctrl {key}") }
+}
+
+fn starfield() -> impl IntoElement {
     canvas(
         |_, _, _| {},
         |bounds, _, window, _| {
-            let line = hsla(PALETTE.grid);
-            let step = px(GRID_STEP);
-            let mut x = bounds.origin.x;
-            while x < bounds.origin.x + bounds.size.width {
-                window.paint_quad(fill(Bounds::new(point(x, bounds.origin.y), size(px(0.5), bounds.size.height)), line));
-                x += step;
-            }
-            let mut y = bounds.origin.y;
-            while y < bounds.origin.y + bounds.size.height {
-                window.paint_quad(fill(Bounds::new(point(bounds.origin.x, y), size(bounds.size.width, px(0.5))), line));
-                y += step;
+            for (diameter, x0, y0, color, tile_w, tile_h) in STARS {
+                let color: Hsla = rgba(color).into();
+                let mut ty = bounds.origin.y;
+                while ty < bounds.origin.y + bounds.size.height {
+                    let mut tx = bounds.origin.x;
+                    while tx < bounds.origin.x + bounds.size.width {
+                        let origin = point(tx + px(x0 - diameter / 2.), ty + px(y0 - diameter / 2.));
+                        window.paint_quad(fill(Bounds::new(origin, size(px(diameter), px(diameter))), color).corner_radii(px(diameter / 2.)));
+                        tx += px(tile_w);
+                    }
+                    ty += px(tile_h);
+                }
             }
         },
     )
     .absolute()
+    .top_0()
+    .left_0()
     .size_full()
 }
 
+fn url_segments(text: &str) -> Vec<(String, Option<String>)> {
+    let mut segments = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        let Some(end) = rest[start + 2..].find("}}").map(|end| start + 2 + end) else {
+            break;
+        };
+        let name = rest[start + 2..end].trim();
+        if name.is_empty() || name.contains('{') || name.contains('}') {
+            segments.push((rest[..start + 2].to_string(), None));
+            rest = &rest[start + 2..];
+            continue;
+        }
+        if start > 0 {
+            segments.push((rest[..start].to_string(), None));
+        }
+        segments.push((rest[start..end + 2].to_string(), Some(name.to_string())));
+        rest = &rest[end + 2..];
+    }
+    if !rest.is_empty() {
+        segments.push((rest.to_string(), None));
+    }
+    segments
+}
+
+fn divider(p: &Palette) -> Div {
+    div().h(px(1.)).mx(px(5.)).my(px(4.)).bg(p.line2)
+}
+
+fn mono_field(field: impl IntoElement) -> Div {
+    div().font_family(MONO_FONT).text_size(px(12.5)).child(field)
+}
+
 impl MarsApp {
-    fn render_topbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_topbar(&mut self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let workspace_name = self.workspace().map(|workspace| workspace.name.clone()).unwrap_or_default();
-        let environment_name = self
-            .environments
-            .iter()
-            .find(|environment| Some(environment.id) == self.environment_id)
-            .map(|environment| environment.name.clone())
-            .unwrap_or_else(|| "No environment".into());
-        let has_workspace = self.workspace_id.is_some();
-        let can_delete = has_workspace && self.workspaces.len() > 1;
+        let environment = self.environments.iter().find(|environment| Some(environment.id) == self.environment_id).map(|environment| environment.name.clone());
+        let next_theme = self.theme.next();
 
         div()
             .flex()
+            .flex_none()
             .items_center()
-            .gap(px(8.))
-            .px(px(12.))
-            .py(px(8.))
-            .bg(color(PALETTE.white))
-            .border_b(px(BORDER))
-            .border_color(color(PALETTE.ink))
-            .child(div().mr(px(10.)).font_weight(FontWeight::BOLD).text_color(color(PALETTE.rust)).child("M A R S"))
-            .child(kicker("WORKSPACE"))
-            .child(select_box("workspace-select", workspace_name, px(200.)).on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                let entries = this
-                    .workspaces
-                    .iter()
-                    .map(|workspace| {
-                        let id = workspace.id;
-                        MenuEntry::new(workspace.name.clone(), move |this, window, cx| this.switch_workspace(id, window, cx)).active(Some(id) == this.workspace_id)
-                    })
-                    .collect();
-                this.open_menu(event.position(), entries, window, cx);
-            })))
-            .child(button("workspace-new", "＋", Tone::Normal, false).on_click(cx.listener(|this, _, window, cx| this.new_workspace(window, cx))))
-            .child(button("workspace-rename", "Rename", Tone::Normal, !has_workspace).when(has_workspace, |this| {
-                this.on_click(cx.listener(|this, _, window, cx| {
-                    if let Some(workspace) = this.workspace().cloned() {
-                        this.rename(Kind::Workspace, workspace.id, &workspace.name, window, cx);
-                    }
-                }))
-            }))
+            .gap(px(10.))
+            .h(px(HEADER_HEIGHT))
+            .px(px(14.))
+            .bg(p.panel)
+            .border_b_1()
+            .border_color(p.line)
             .child(
-                button("workspace-delete", "Delete", Tone::Normal, !can_delete)
-                    .when(can_delete, |this| this.on_click(cx.listener(|this, _, _, cx| this.delete_workspace(cx)))),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .mr(px(10.))
+                    .child(img(small_logo(p)).size(px(24.)))
+                    .child(div().font_family(DISPLAY_FONT).text_size(px(15.)).font_weight(FontWeight::BOLD).text_color(p.text).child("M A R S")),
+            )
+            .child(kicker(p, "WORKSPACE"))
+            .child(
+                select_box(p, "workspace-select", 30.)
+                    .max_w(px(240.))
+                    .child(select_text(workspace_name))
+                    .child(icon("ui/chevron-down.svg", 12., p.dim))
+                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| this.workspace_menu(point(event.position().x - px(60.), px(HEADER_HEIGHT - 6.)), window, cx))),
             )
             .child(div().flex_1())
-            .child(kicker("ENV"))
-            .child(select_box("environment-select", environment_name, px(180.)).on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                let mut entries = vec![MenuEntry::new("No environment", |this, _, cx| this.select_environment(None, cx)).active(this.environment_id.is_none())];
-                entries.extend(this.environments.iter().map(|environment| {
-                    let id = environment.id;
-                    MenuEntry::new(environment.name.clone(), move |this, _, cx| this.select_environment(Some(id), cx)).active(Some(id) == this.environment_id)
-                }));
-                this.open_menu(event.position(), entries, window, cx);
-            })))
-            .child(button("environment-edit", "Edit", Tone::Normal, false).on_click(cx.listener(|this, _, window, cx| this.open_environments(window, cx))))
-            .child(button("import", "Import", Tone::Normal, false).on_click(cx.listener(|this, _, window, cx| this.open_import(window, cx))))
-            .child(button("export", "Export", Tone::Normal, false).on_click(cx.listener(|this, _, _, cx| this.export(None, cx))))
+            .child(kicker(p, "ENV"))
+            .child(
+                select_box(p, "environment-select", 30.)
+                    .max_w(px(220.))
+                    .child(div().size(px(7.)).flex_none().rounded_full().bg(if environment.is_some() { p.get } else { p.dim }))
+                    .child(select_text(environment.unwrap_or_else(|| "No environment".into())))
+                    .child(icon("ui/chevron-down.svg", 12., p.dim))
+                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| this.environment_menu(point(event.position().x - px(60.), px(HEADER_HEIGHT - 6.)), window, cx))),
+            )
+            .child(button(p, "import", "Import", Tone::Outline, false).on_click(cx.listener(|this, _, window, cx| this.open_import(window, cx))))
+            .child(button(p, "export", "Export", Tone::Outline, false).on_click(cx.listener(|this, _, _, cx| this.export(None, cx))))
+            .child(
+                icon_button(p, "theme-toggle", "ui/theme.svg", 14., 30.)
+                    .border_1()
+                    .border_color(p.line2)
+                    .tooltip(move |window, cx| Tooltip::new(format!("Switch to {} theme", next_theme.label())).build(window, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_theme(next_theme, cx))),
+            )
+    }
+
+    pub fn workspace_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut entries: Vec<MenuEntry> = self
+            .workspaces
+            .iter()
+            .map(|workspace| {
+                let id = workspace.id;
+                MenuEntry::new(workspace.name.clone(), move |this, window, cx| this.switch_workspace(id, window, cx)).active(Some(id) == self.workspace_id)
+            })
+            .collect();
+        entries.push(MenuEntry::new("New workspace…", |this, window, cx| this.new_workspace(window, cx)).separated());
+        if let Some(workspace) = self.workspace().cloned() {
+            entries.push(MenuEntry::new("Rename workspace…", move |this, window, cx| this.rename(Kind::Workspace, workspace.id, &workspace.name, window, cx)));
+            if self.workspaces.len() > 1 {
+                entries.push(MenuEntry::new("Delete workspace…", |this, _, cx| this.delete_workspace(cx)).danger());
+            }
+        }
+        self.open_menu(position, entries, window, cx);
+    }
+
+    pub fn environment_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut entries = vec![MenuEntry::new("No environment", |this, _, cx| this.select_environment(None, cx)).active(self.environment_id.is_none())];
+        entries.extend(self.environments.iter().map(|environment| {
+            let id = environment.id;
+            MenuEntry::new(environment.name.clone(), move |this, _, cx| this.select_environment(Some(id), cx)).active(Some(id) == self.environment_id)
+        }));
+        entries.push(MenuEntry::new("Edit environments…", |this, window, cx| this.open_environments(window, cx)).separated());
+        self.open_menu(position, entries, window, cx);
     }
 
     fn collection_entries(&self, collection: &Named) -> Vec<MenuEntry> {
@@ -131,20 +206,19 @@ impl MarsApp {
         entries
     }
 
-    fn tree_row(&self, key: String, depth: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn tree_row(&self, p: &Palette, key: &str, depth: usize, selected: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let hover = p.hover;
         div()
-            .id(SharedString::from(key))
-            .group("row")
+            .id(SharedString::from(format!("row-{key}")))
             .flex()
             .items_center()
-            .gap(px(6.))
-            .pl(px(10. + depth as f32 * 14.))
+            .h(px(ROW_HEIGHT))
             .pr(px(6.))
-            .py(px(4.))
-            .border_l(px(3.))
-            .border_color(alpha(0x00000000))
+            .pl(px(8. + depth as f32 * 14.))
+            .gap(px(8.))
+            .border_l_2()
+            .map(|this| if selected { this.bg(p.select).border_color(p.accent) } else { this.border_color(transparent_black()).hover(move |style| style.bg(hover)) })
             .cursor_pointer()
-            .hover(|style| style.bg(color(PALETTE.mut_bg)))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 if this.menu.take().is_some() {
                     cx.notify();
@@ -152,33 +226,35 @@ impl MarsApp {
             }))
     }
 
-    fn more_button(id: SharedString) -> Stateful<Div> {
-        div()
-            .id(id)
-            .px(px(4.))
-            .text_color(color(PALETTE.ink_soft))
-            .invisible()
-            .group_hover("row", |style| style.visible())
-            .hover(|style| style.text_color(color(PALETTE.rust)))
-            .child("⋯")
+    fn more_button(&self, p: &Palette, key: &str) -> Stateful<Div> {
+        icon_button(p, SharedString::from(format!("more-{key}")), "ui/ellipsis.svg", 14., 26.)
     }
 
-    fn render_items(&self, collection_id: i64, parent_id: Option<i64>, depth: usize, rows: &mut Vec<AnyElement>, cx: &mut Context<Self>) {
+    fn render_items(&self, p: &Palette, collection_id: i64, parent_id: Option<i64>, depth: usize, rows: &mut Vec<AnyElement>, cx: &mut Context<Self>) {
         let children: Vec<Item> = self.items.iter().filter(|item| item.collection_id == collection_id && item.parent_id == parent_id).cloned().collect();
         for item in children {
             let key = format!("i{}", item.id);
-            let entries_for = item.clone();
-            let menu_for = item.clone();
-            let name = div().flex_1().overflow_hidden().whitespace_nowrap().text_ellipsis().child(item.name.clone());
-            let more = Self::more_button(format!("more-{key}").into()).on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            let selected = Some(item.id) == self.selected_id;
+            let right_click = item.clone();
+            let more_for = item.clone();
+            let more = self.more_button(p, &key).on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                let entries = this.item_entries(&menu_for);
+                let entries = this.item_entries(&more_for);
                 this.open_menu(event.position(), entries, window, cx);
             }));
-            let row = self.tree_row(key.clone(), depth, cx).on_mouse_down(
+            let name = div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_color(if selected { p.text } else { p.soft })
+                .font_weight(if selected { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                .child(item.name.clone());
+            let row = self.tree_row(p, &key, depth, selected, cx).on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    let entries = this.item_entries(&entries_for);
+                    let entries = this.item_entries(&right_click);
                     this.open_menu(event.position, entries, window, cx);
                 }),
             );
@@ -187,29 +263,28 @@ impl MarsApp {
                 let toggle_key = key.clone();
                 rows.push(
                     row.on_click(cx.listener(move |this, _, _, cx| this.toggle_closed(toggle_key.clone(), cx)))
-                        .child(div().w(px(10.)).text_color(color(PALETTE.ink_soft)).child(if closed { "▸" } else { "▾" }))
+                        .child(icon(if closed { "ui/chevron-right.svg" } else { "ui/chevron-down.svg" }, 12., p.dim))
                         .child(name)
                         .child(more)
                         .into_any_element(),
                 );
                 if !closed {
-                    self.render_items(collection_id, Some(item.id), depth + 1, rows, cx);
+                    self.render_items(p, collection_id, Some(item.id), depth + 1, rows, cx);
                 }
             } else {
                 let method = item.data.as_ref().map(|data| data.method.clone()).unwrap_or_else(|| "GET".into());
-                let selected = Some(item.id) == self.selected_id;
                 let id = item.id;
                 rows.push(
-                    row.when(selected, |this| this.bg(color(PALETTE.rust_soft)).border_color(color(PALETTE.rust)))
-                        .on_click(cx.listener(move |this, _, window, cx| this.select(id, window, cx)))
+                    row.on_click(cx.listener(move |this, _, window, cx| this.select(id, window, cx)))
                         .child(
                             div()
                                 .w(px(34.))
                                 .flex_none()
-                                .text_size(px(9.5))
+                                .font_family(MONO_FONT)
+                                .text_size(px(10.))
                                 .font_weight(FontWeight::BOLD)
-                                .text_color(color(method_color(&method)))
-                                .child(method.chars().take(4).collect::<String>()),
+                                .text_color(p.method(&method))
+                                .child(method_label(&method)),
                         )
                         .child(name)
                         .child(more)
@@ -219,7 +294,7 @@ impl MarsApp {
         }
     }
 
-    fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_sidebar(&mut self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mut rows: Vec<AnyElement> = Vec::new();
         for collection in self.collections.clone() {
             let key = format!("c{}", collection.id);
@@ -228,8 +303,7 @@ impl MarsApp {
             let right_click = collection.clone();
             let more_for = collection.clone();
             rows.push(
-                self.tree_row(key.clone(), 0, cx)
-                    .font_weight(FontWeight::BOLD)
+                self.tree_row(p, &key, 0, false, cx)
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_closed(toggle_key.clone(), cx)))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -238,9 +312,19 @@ impl MarsApp {
                             this.open_menu(event.position, entries, window, cx);
                         }),
                     )
-                    .child(div().w(px(10.)).text_color(color(PALETTE.ink_soft)).child(if closed { "▸" } else { "▾" }))
-                    .child(div().flex_1().overflow_hidden().whitespace_nowrap().text_ellipsis().child(collection.name.clone()))
-                    .child(Self::more_button(format!("more-{key}").into()).on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    .child(icon(if closed { "ui/chevron-right.svg" } else { "ui/chevron-down.svg" }, 12., p.dim))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text)
+                            .child(collection.name.clone()),
+                    )
+                    .child(self.more_button(p, &key).on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         cx.stop_propagation();
                         let entries = this.collection_entries(&more_for);
                         this.open_menu(event.position(), entries, window, cx);
@@ -248,102 +332,146 @@ impl MarsApp {
                     .into_any_element(),
             );
             if !closed {
-                self.render_items(collection.id, None, 1, &mut rows, cx);
+                self.render_items(p, collection.id, None, 1, &mut rows, cx);
             }
         }
 
         div()
-            .w(px(SIDEBAR_WIDTH))
+            .w(px(self.sidebar_width))
             .flex_none()
             .flex()
             .flex_col()
-            .bg(color(PALETTE.panel))
-            .border_r(px(BORDER))
-            .border_color(color(PALETTE.ink))
+            .bg(p.panel)
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .justify_between()
-                    .px(px(10.))
-                    .py(px(8.))
-                    .border_b(px(BORDER))
-                    .border_color(color(PALETTE.grid))
-                    .child(kicker("COLLECTIONS"))
-                    .child(button("collection-new", "＋", Tone::Ghost, false).on_click(cx.listener(|this, _, window, cx| this.new_collection(window, cx)))),
+                    .h(px(40.))
+                    .pl(px(14.))
+                    .pr(px(8.))
+                    .child(kicker(p, "COLLECTIONS"))
+                    .child(
+                        icon_button(p, "collection-new", "ui/plus.svg", 12., 28.)
+                            .tooltip(|window, cx| Tooltip::new("New collection").build(window, cx))
+                            .on_click(cx.listener(|this, _, window, cx| this.new_collection(window, cx))),
+                    ),
             )
             .child(
                 div()
                     .id("tree")
                     .flex_1()
+                    .min_h_0()
                     .overflow_y_scroll()
-                    .py(px(4.))
-                    .when(self.collections.is_empty(), |this| {
-                        this.child(div().p(px(12.)).text_color(color(PALETTE.ink_soft)).child("No collections yet. Create one or import."))
-                    })
+                    .pb(px(12.))
+                    .when(self.collections.is_empty(), |this| this.child(div().px(px(14.)).text_color(p.muted).child("No collections yet. Create one or import.")))
                     .children(rows),
             )
     }
 
-    fn mode_select(&self, id: &'static str, label: &'static str) -> Stateful<Div> {
-        select_box(id, label, px(200.))
+    fn mode_menu_body(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.selected_data().map(|data| data.body.mode).unwrap_or_default();
+        let entries = BodyMode::ALL
+            .into_iter()
+            .map(|mode| MenuEntry::new(mode.label(), move |this, window, cx| this.set_body_mode(mode, window, cx)).active(mode == current))
+            .collect();
+        self.open_menu(position, entries, window, cx);
     }
 
-    fn render_editor(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let item = self.selected().cloned().expect("selected request");
-        let data = item.data.clone().unwrap_or_default();
-        let sending = self.is_sending();
-        let can_send = !sending && !data.url.trim().is_empty();
+    fn mode_menu_auth(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.selected_data().map(|data| data.auth.mode).unwrap_or_default();
+        let entries = AuthMode::ALL
+            .into_iter()
+            .map(|mode| MenuEntry::new(mode.label(), move |this, window, cx| this.set_auth_mode(mode, window, cx)).active(mode == current))
+            .collect();
+        self.open_menu(position, entries, window, cx);
+    }
+
+    fn method_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.selected_data().map(|data| data.method).unwrap_or_default();
+        let mut methods: Vec<String> = METHODS.iter().map(|method| method.to_string()).collect();
+        if !methods.contains(&current) {
+            methods.insert(0, current.clone());
+        }
+        let entries = methods
+            .into_iter()
+            .map(|method| {
+                let active = method == current;
+                MenuEntry::new(method.clone(), move |this, window, cx| this.set_method(&method, window, cx)).active(active)
+            })
+            .collect();
+        self.open_menu(position, entries, window, cx);
+    }
+
+    fn field_label(p: &Palette, text: &'static str, field: impl IntoElement) -> Div {
+        div().flex().flex_col().gap(px(6.)).child(kicker(p, text)).child(field)
+    }
+
+    fn render_request_pane(&mut self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let data = self.selected_data().unwrap_or_default();
         let counts = |tab: RequestTab| match tab {
             RequestTab::Params => data.params.iter().filter(|row| row.is_active()).count(),
             RequestTab::Headers => data.headers.iter().filter(|row| row.is_active()).count(),
             RequestTab::Body => usize::from(data.body.mode != BodyMode::None),
             RequestTab::Auth => usize::from(data.auth.mode != AuthMode::None),
         };
-
-        let method = data.method.clone();
-        let tab_body = match self.request_tab {
+        let content = match self.request_tab {
             RequestTab::Params => div().child(self.inputs.params.clone()).into_any_element(),
             RequestTab::Headers => div().child(self.inputs.headers.clone()).into_any_element(),
             RequestTab::Body => div()
                 .flex()
                 .flex_col()
-                .gap(px(8.))
                 .flex_1()
                 .min_h_0()
-                .child(self.mode_select("body-mode", data.body.mode.label()).on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                    let current = this.selected_data().map(|data| data.body.mode).unwrap_or_default();
-                    let entries = BodyMode::ALL
-                        .into_iter()
-                        .map(|mode| MenuEntry::new(mode.label(), move |this, window, cx| this.set_body_mode(mode, window, cx)).active(mode == current))
-                        .collect();
-                    this.open_menu(event.position(), entries, window, cx);
-                })))
+                .gap(px(10.))
+                .child(
+                    select_box(p, "body-mode", 32.)
+                        .w(px(200.))
+                        .justify_between()
+                        .child(select_text(data.body.mode.label()))
+                        .child(icon("ui/chevron-down.svg", 12., p.dim))
+                        .on_click(cx.listener(|this, event: &ClickEvent, window, cx| this.mode_menu_body(event.position(), window, cx))),
+                )
                 .when(data.body.mode == BodyMode::Form, |this| this.child(self.inputs.form.clone()))
+                .when(data.body.mode == BodyMode::None, |this| this.child(div().text_color(p.muted).child("This request has no body.")))
                 .when(!matches!(data.body.mode, BodyMode::None | BodyMode::Form), |this| {
-                    this.child(div().flex_1().min_h(px(120.)).child(Editor::new(&self.inputs.body).h_full()))
+                    this.child(
+                        div()
+                            .flex_1()
+                            .min_h(px(220.))
+                            .p(px(4.))
+                            .bg(p.field)
+                            .border_1()
+                            .border_color(p.line2)
+                            .rounded(px(8.))
+                            .font_family(MONO_FONT)
+                            .text_size(px(12.5))
+                            .child(Editor::new(&self.inputs.body).appearance(false).h_full()),
+                    )
                 })
                 .into_any_element(),
             RequestTab::Auth => div()
                 .flex()
                 .flex_col()
-                .gap(px(8.))
-                .child(self.mode_select("auth-mode", data.auth.mode.label()).on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                    let current = this.selected_data().map(|data| data.auth.mode).unwrap_or_default();
-                    let entries = AuthMode::ALL
-                        .into_iter()
-                        .map(|mode| MenuEntry::new(mode.label(), move |this, window, cx| this.set_auth_mode(mode, window, cx)).active(mode == current))
-                        .collect();
-                    this.open_menu(event.position(), entries, window, cx);
-                })))
-                .when(data.auth.mode == AuthMode::Bearer, |this| this.child(Input::new(&self.inputs.token)))
+                .gap(px(12.))
+                .child(
+                    select_box(p, "auth-mode", 32.)
+                        .w(px(200.))
+                        .justify_between()
+                        .child(select_text(data.auth.mode.label()))
+                        .child(icon("ui/chevron-down.svg", 12., p.dim))
+                        .on_click(cx.listener(|this, event: &ClickEvent, window, cx| this.mode_menu_auth(event.position(), window, cx))),
+                )
+                .when(data.auth.mode == AuthMode::None, |this| this.child(div().text_color(p.muted).child("No authorization header is added.")))
+                .when(data.auth.mode == AuthMode::Bearer, |this| this.child(Self::field_label(p, "TOKEN", mono_field(Input::new(&self.inputs.token).h(px(32.))))))
                 .when(data.auth.mode == AuthMode::Basic, |this| {
                     this.child(
                         div()
                             .flex()
-                            .gap(px(8.))
-                            .child(div().flex_1().child(Input::new(&self.inputs.username)))
-                            .child(div().flex_1().child(Input::new(&self.inputs.password).mask_toggle())),
+                            .gap(px(10.))
+                            .child(Self::field_label(p, "USERNAME", mono_field(Input::new(&self.inputs.username).h(px(32.)))).flex_1())
+                            .child(Self::field_label(p, "PASSWORD", mono_field(Input::new(&self.inputs.password).h(px(32.)).mask_toggle())).flex_1()),
                     )
                 })
                 .into_any_element(),
@@ -352,174 +480,364 @@ impl MarsApp {
         div()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .p(px(12.))
-            .h(relative(0.46))
-            .min_h(px(220.))
-            .bg(alpha(0xEDF0F4B3))
-            .border_b(px(BORDER))
-            .border_color(color(PALETTE.ink))
-            .child(kicker(item.name.clone()))
+            .min_w_0()
+            .h_full()
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .id("method")
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .px(px(8.))
-                            .py(px(5.))
-                            .bg(color(PALETTE.white))
-                            .border(px(BORDER))
-                            .border_r(px(0.))
-                            .border_color(color(PALETTE.ink))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(color(method_color(&method)))
-                            .cursor_pointer()
-                            .child(method.clone())
-                            .child(div().text_color(color(PALETTE.ink_soft)).child("▾"))
-                            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                                let current = this.selected_data().map(|data| data.method).unwrap_or_default();
-                                let mut methods: Vec<String> = METHODS.iter().map(|method| method.to_string()).collect();
-                                if !methods.contains(&current) {
-                                    methods.insert(0, current.clone());
-                                }
-                                let entries = methods
-                                    .into_iter()
-                                    .map(|method| {
-                                        let active = method == current;
-                                        MenuEntry::new(method.clone(), move |this, window, cx| this.set_method(&method, window, cx)).active(active)
-                                    })
-                                    .collect();
-                                this.open_menu(event.position(), entries, window, cx);
-                            })),
-                    )
-                    .child(div().flex_1().child(Input::new(&self.inputs.url)))
-                    .child(
-                        div().ml(px(8.)).min_w(px(84.)).child(
-                            button("send", if sending { "Sending…" } else { "Send" }, Tone::Primary, !can_send)
-                                .when(can_send, |this| this.on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))),
-                        ),
-                    ),
+                    .flex_none()
+                    .gap(px(2.))
+                    .h(px(TAB_HEIGHT))
+                    .px(px(10.))
+                    .border_b_1()
+                    .border_color(p.line)
+                    .children(RequestTab::ALL.into_iter().map(|request_tab| {
+                        tab(p, request_tab.label(), request_tab.label(), counts(request_tab), request_tab == self.request_tab).on_click(cx.listener(move |this, _, _, cx| {
+                            this.request_tab = request_tab;
+                            cx.notify();
+                        }))
+                    })),
             )
-            .child(div().flex().gap(px(6.)).children(RequestTab::ALL.into_iter().map(|request_tab| {
-                tab(request_tab.label(), request_tab.label(), counts(request_tab), request_tab == self.request_tab).on_click(cx.listener(move |this, _, _, cx| {
-                    this.request_tab = request_tab;
-                    cx.notify();
-                }))
-            })))
-            .child(div().id("tab-body").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().child(tab_body))
+            .child(div().id("request-body").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().px(px(18.)).py(px(14.)).child(content))
     }
 
-    fn render_response(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let shell = div().flex().flex_col().flex_1().min_h_0().gap(px(8.)).p(px(12.));
-        let empty = |text: AnyElement| shell_center(text);
+    fn render_response_pane(&mut self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let header = div().flex().flex_none().items_center().gap(px(14.)).h(px(TAB_HEIGHT)).pl(px(10.)).pr(px(14.)).border_b_1().border_color(p.line);
+        let shell = div().flex().flex_col().min_w_0().h_full();
         match self.selected_id.and_then(|id| self.responses.get(&id)) {
-            None => empty(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child("Send the request to see a response.")
-                    .child(div().font_weight(FontWeight::BOLD).text_color(color(PALETTE.ink)).child(if cfg!(target_os = "macos") { "⌘ Enter" } else { "Ctrl Enter" }))
-                    .into_any_element(),
-            )
-            .into_any_element(),
-            Some(ResponseState::Loading) => empty(div().child("Sending…").into_any_element()).into_any_element(),
-            Some(ResponseState::Failed(_)) => shell
-                .child(flag("Request failed", true))
-                .child(output_frame().child(Editor::new(&self.inputs.response_body).readonly(true).appearance(false).h_full()))
+            None => shell
+                .child(header)
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(8.))
+                        .text_color(p.muted)
+                        .child("Send the request to see a response.")
+                        .child(pill(shortcut("Enter"), p.line, p.soft)),
+                )
+                .into_any_element(),
+            Some(ResponseState::Loading(_)) => shell
+                .child(header)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(12.))
+                        .text_color(p.muted)
+                        .child("Sending request…")
+                        .child(button(p, "cancel-response", "Cancel request", Tone::Outline, false).on_click(cx.listener(|this, _, window, cx| {
+                            this.cancel_send(window, cx);
+                        }))),
+                )
+                .into_any_element(),
+            Some(ResponseState::Failed(error)) => shell
+                .child(header.pl(px(18.)).child(pill("Request failed", p.danger_bg, p.danger)))
+                .child(
+                    div()
+                        .id("error")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .px(px(18.))
+                        .py(px(14.))
+                        .font_family(MONO_FONT)
+                        .text_size(px(12.5))
+                        .line_height(px(20.))
+                        .text_color(p.danger_soft)
+                        .child(error.clone()),
+                )
                 .into_any_element(),
             Some(ResponseState::Done(response)) => {
-                let tone = status_color(response.status);
-                let header_count = response.headers.len();
+                let tone = p.status(response.status);
                 let response_tab = self.response_tab;
                 let editor = if response_tab == ResponseTab::Body { &self.inputs.response_body } else { &self.inputs.response_headers };
                 let empty_body = response_tab == ResponseTab::Body && response.body.is_empty();
                 shell
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(14.))
-                            .text_size(px(SMALL))
-                            .text_color(color(PALETTE.ink_soft))
+                        header
                             .child(
                                 div()
-                                    .px(px(8.))
-                                    .py(px(3.))
-                                    .bg(color(PALETTE.white))
-                                    .border(px(BORDER))
-                                    .border_color(color(tone))
-                                    .text_color(color(tone))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child(format!("{} {}", response.status, response.status_text)),
+                                    .flex()
+                                    .gap(px(2.))
+                                    .child(tab(p, "response-body", "Body", 0, response_tab == ResponseTab::Body).on_click(cx.listener(|this, _, _, cx| {
+                                        this.response_tab = ResponseTab::Body;
+                                        cx.notify();
+                                    })))
+                                    .child(tab(p, "response-headers", "Headers", response.headers.len(), response_tab == ResponseTab::Headers).on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.response_tab = ResponseTab::Headers;
+                                            cx.notify();
+                                        },
+                                    ))),
                             )
-                            .child(meta("TIME", format!("{} ms", response.duration_ms)))
-                            .child(meta("SIZE", format_size(response.size)))
                             .child(div().flex_1())
-                            .child(tab("response-body", "Body", 0, response_tab == ResponseTab::Body).on_click(cx.listener(|this, _, _, cx| {
-                                this.response_tab = ResponseTab::Body;
-                                cx.notify();
-                            })))
-                            .child(tab("response-headers", "Headers", header_count, response_tab == ResponseTab::Headers).on_click(cx.listener(|this, _, _, cx| {
-                                this.response_tab = ResponseTab::Headers;
-                                cx.notify();
-                            }))),
+                            .child(pill(format!("{} {}", response.status, response.status_text), p.line, tone))
+                            .child(div().font_family(MONO_FONT).text_size(px(12.)).text_color(p.soft).child(format!("{} ms", response.duration_ms)))
+                            .child(div().font_family(MONO_FONT).text_size(px(12.)).text_color(p.soft).child(format_size(response.size)))
+                            .child(
+                                icon_button(p, "copy-response", "ui/copy.svg", 14., 26.)
+                                    .tooltip(|window, cx| Tooltip::new("Copy response").build(window, cx))
+                                    .on_click(cx.listener(|this, _, _, cx| this.copy_response(cx))),
+                            ),
                     )
                     .child(if empty_body {
-                        output_frame().p(px(10.)).text_color(color(PALETTE.ink_soft)).child("Empty body").into_any_element()
+                        div().flex().flex_1().items_center().justify_center().bg(p.well).text_color(p.muted).child("Empty body").into_any_element()
                     } else {
-                        output_frame().child(Editor::new(editor).readonly(true).appearance(false).h_full()).into_any_element()
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .py(px(6.))
+                            .bg(p.well)
+                            .font_family(MONO_FONT)
+                            .text_size(px(12.5))
+                            .child(Editor::new(editor).readonly(true).appearance(false).h_full())
+                            .into_any_element()
                     })
                     .into_any_element()
             }
         }
     }
 
-    fn render_blank(&self) -> impl IntoElement + use<> {
+    fn render_request(&mut self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let item = self.selected().cloned().expect("selected request");
+        let data = item.data.clone().unwrap_or_default();
+        let sending = self.is_sending();
+        let can_send = !sending && !data.url.trim().is_empty();
+        let path = self.breadcrumb().join(" / ");
+        let method = data.method.clone();
+        let request_pane = self.render_request_pane(p, cx).into_any_element();
+        let response_pane = self.render_response_pane(p, cx);
+        let split_handle = self.drag_handle(p, "split-handle", Drag::Split, cx).into_any_element();
+        let split = self.split;
+
         div()
-            .m_auto()
             .flex()
             .flex_col()
-            .items_center()
-            .gap(px(10.))
-            .child(div().text_size(px(34.)).font_weight(FontWeight::BOLD).text_color(color(PALETTE.rust)).child("M A R S"))
-            .child(div().text_color(color(PALETTE.ink_soft)).child("Select a request, or create a collection to start."))
+            .size_full()
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(18.))
+                    .py(px(14.))
+                    .border_b_1()
+                    .border_color(p.line)
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap(px(8.))
+                            .mb(px(10.))
+                            .when(!path.is_empty(), |this| this.child(div().text_size(px(12.)).text_color(p.dim).child(format!("{path} /"))))
+                            .child(title(p, item.name.clone())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .h(px(38.))
+                                    .bg(p.field)
+                                    .border_1()
+                                    .border_color(p.line2)
+                                    .rounded(px(8.))
+                                    .child(
+                                        div()
+                                            .id("method")
+                                            .flex()
+                                            .flex_none()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .h_full()
+                                            .pl(px(12.))
+                                            .pr(px(8.))
+                                            .border_r_1()
+                                            .border_color(p.line2)
+                                            .font_family(MONO_FONT)
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(p.method(&method))
+                                            .cursor_pointer()
+                                            .child(method.clone())
+                                            .child(icon("ui/chevron-down.svg", 12., p.dim))
+                                            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| this.method_menu(event.position(), window, cx))),
+                                    )
+                                    .child(self.render_url_field(p, cx)),
+                            )
+                            .child(if sending {
+                                button(p, "send", "Cancel", Tone::Outline, false)
+                                    .h(px(38.))
+                                    .min_w(px(96.))
+                                    .px(px(20.))
+                                    .rounded(px(8.))
+                                    .text_size(px(13.))
+                                    .tooltip(|window, cx| Tooltip::new("Cancel request (Esc)").build(window, cx))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.cancel_send(window, cx);
+                                    }))
+                            } else {
+                                button(p, "send", "Send", Tone::Primary, !can_send)
+                                    .h(px(38.))
+                                    .min_w(px(96.))
+                                    .px(px(20.))
+                                    .rounded(px(8.))
+                                    .text_size(px(13.))
+                                    .tooltip(|window, cx| Tooltip::new(format!("Send request ({})", shortcut("Enter"))).build(window, cx))
+                                    .when(can_send, |this| this.on_click(cx.listener(|this, _, window, cx| this.send(window, cx))))
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(div().h_full().min_w_0().w(relative(split)).flex_none().child(request_pane))
+                    .child(split_handle)
+                    .child(div().h_full().min_w_0().flex_1().child(response_pane)),
+            )
+            .into_any_element()
     }
 
-    fn render_statusbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (text, hot) = match &self.notice {
+    fn render_url_field(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let state = self.inputs.url.read(cx);
+        let text = state.value().to_string();
+        let offset = state.scroll_offset().x;
+        self.url_offset.set(offset);
+        let defined: std::collections::HashSet<String> = self
+            .environments
+            .iter()
+            .find(|environment| Some(environment.id) == self.environment_id)
+            .map(|environment| environment.variables.iter().filter(|variable| variable.is_active()).map(|variable| variable.name.clone()).collect())
+            .unwrap_or_default();
+        let segments: Vec<AnyElement> = url_segments(&text)
+            .into_iter()
+            .map(|(segment, variable)| {
+                let color = match variable {
+                    Some(name) if defined.contains(&name) || name.starts_with('$') => p.second,
+                    Some(_) => p.danger,
+                    None => p.text,
+                };
+                div().text_color(color).child(segment).into_any_element()
+            })
+            .collect();
+        div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h(px(36.))
+            .overflow_hidden()
+            .font_family(MONO_FONT)
+            .text_size(px(13.))
+            .child(div().absolute().top_0().left(px(12.) + offset).h_full().flex().items_center().line_height(px(18.)).whitespace_nowrap().children(segments))
+            .child(Input::new(&self.inputs.url).appearance(false).h(px(31.)).mt(px(5.)).px(px(12.)).py_0().font_family(MONO_FONT).text_size(px(13.)).line_height(px(18.)).text_color(transparent_black()))
+    }
+
+    fn drag_handle(&self, p: &Palette, id: &'static str, drag: Drag, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let active = self.drag == Some(drag);
+        let accent = p.accent;
+        div()
+            .id(id)
+            .w(px(5.))
+            .ml(px(-2.))
+            .mr(px(-2.))
+            .h_full()
+            .flex_none()
+            .flex()
+            .justify_center()
+            .cursor_col_resize()
+            .group("handle")
+            .child(
+                div()
+                    .w(px(1.))
+                    .h_full()
+                    .bg(if active { accent.opacity(0.6) } else { p.line })
+                    .group_hover("handle", move |style| style.bg(accent.opacity(0.45))),
+            )
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                this.drag = Some(drag);
+                cx.stop_propagation();
+                cx.notify();
+            }))
+    }
+
+    fn render_blank(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .gap(px(14.))
+            .p(px(24.))
+            .child(img(large_logo(p)).w(px(148.)).h(px(132.)))
+            .child(div().font_family(DISPLAY_FONT).text_size(px(28.)).font_weight(FontWeight::BOLD).text_color(p.text).child("M A R S"))
+            .child(div().text_color(p.muted).child("Select a request, or create a collection to start."))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .mt(px(6.))
+                    .child(button(p, "blank-new", "New collection", Tone::Primary, false).h(px(32.)).px(px(14.)).on_click(cx.listener(|this, _, window, cx| this.new_collection(window, cx))))
+                    .child(button(p, "blank-import", "Import", Tone::Outline, false).h(px(32.)).px(px(14.)).on_click(cx.listener(|this, _, window, cx| this.open_import(window, cx)))),
+            )
+    }
+
+    fn render_statusbar(&mut self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let collections = self.collections.len();
+        let requests = self.request_count();
+        let summary = format!(
+            "{collections} {} · {requests} {}",
+            if collections == 1 { "collection" } else { "collections" },
+            if requests == 1 { "request" } else { "requests" }
+        );
+        let (text, error) = match &self.notice {
             Some((text, error)) => (text.clone(), *error),
-            None => (format!("{} collections · {} requests", self.collections.len(), self.request_count()), false),
+            None => (summary, false),
         };
         div()
             .id("statusbar")
-            .px(px(12.))
-            .py(px(5.))
-            .text_size(px(10.5))
-            .whitespace_nowrap()
-            .overflow_hidden()
-            .text_ellipsis()
-            .border_t(px(BORDER))
-            .border_color(color(PALETTE.ink))
-            .map(|this| if hot { this.bg(color(PALETTE.rust)).text_color(color(PALETTE.white)).cursor_pointer() } else { this.bg(color(PALETTE.white)).text_color(color(PALETTE.ink_soft)) })
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.notice = None;
-                cx.notify();
-            }))
-            .child(text)
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(12.))
+            .h(px(STATUS_HEIGHT))
+            .px(px(14.))
+            .bg(p.panel)
+            .border_t_1()
+            .border_color(p.line)
+            .text_size(px(11.5))
+            .text_color(if error { p.danger } else { p.dim })
+            .when(self.notice.is_some(), |this| {
+                this.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                    this.notice = None;
+                    cx.notify();
+                }))
+            })
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text))
+            .child(div().flex_none().font_family(MONO_FONT).text_color(p.dim).child(format!("{} · Send", shortcut("Enter"))))
     }
 
-    fn render_menu(&mut self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    fn render_menu(&mut self, p: &Palette, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let menu = self.menu.as_ref()?;
+        let hover = p.select;
         Some(
             div()
                 .id("menu-backdrop")
                 .absolute()
-                .inset_0()
+                .top_0()
+                .left_0()
+                .size_full()
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                     this.menu = None;
                     cx.notify();
@@ -534,163 +852,186 @@ impl MarsApp {
                         .absolute()
                         .left(menu.position.x)
                         .top(menu.position.y)
-                        .w(px(MENU_WIDTH))
-                        .py(px(2.))
-                        .bg(color(PALETTE.white))
-                        .border(px(BORDER))
-                        .border_color(color(PALETTE.ink))
-                        .shadow(hard_shadow(4.))
+                        .min_w(px(MENU_WIDTH))
+                        .flex()
+                        .flex_col()
+                        .p(px(5.))
+                        .bg(p.raised)
+                        .border_1()
+                        .border_color(p.line2)
+                        .rounded(px(8.))
+                        .shadow(menu_shadow())
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .children(menu.entries.iter().enumerate().map(|(index, entry)| {
-                            div()
+                        .children(menu.entries.iter().enumerate().flat_map(|(index, entry)| {
+                            let separator = (entry.danger || entry.separated).then(|| divider(p).into_any_element());
+                            let row = div()
                                 .id(("menu-item", index))
-                                .px(px(10.))
-                                .py(px(6.))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .h(px(30.))
+                                .px(px(8.))
+                                .rounded(px(5.))
+                                .text_size(px(13.))
+                                .text_color(if entry.danger { p.danger } else { p.text })
                                 .cursor_pointer()
                                 .whitespace_nowrap()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .map(|this| {
-                                    if entry.active {
-                                        this.bg(color(PALETTE.ink)).text_color(color(PALETTE.white))
-                                    } else {
-                                        this.text_color(color(if entry.danger { PALETTE.rust } else { PALETTE.ink })).hover(|style| style.bg(color(PALETTE.mut_bg)))
-                                    }
-                                })
-                                .on_click(cx.listener(move |this, _, window, cx| this.run_menu_entry(index, window, cx)))
+                                .hover(move |style| style.bg(hover))
+                                .child(div().w(px(14.)).flex_none().when(entry.active, |this| this.child(icon("ui/check.svg", 12., p.text))))
                                 .child(entry.label.clone())
+                                .on_click(cx.listener(move |this, _, window, cx| this.run_menu_entry(index, window, cx)))
+                                .into_any_element();
+                            separator.into_iter().chain(std::iter::once(row))
                         })),
                 ),
         )
     }
 
-    fn modal(&self, title: &str, wide: bool, body: AnyElement, footer: Option<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
+    fn dialog_frame(&self, p: &Palette, heading: &str, width: f32, body: AnyElement, footer: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("overlay")
             .absolute()
-            .inset_0()
+            .top_0()
+            .left_0()
+            .size_full()
             .flex()
             .items_center()
             .justify_center()
-            .bg(alpha(PALETTE.overlay))
+            .p(px(24.))
+            .bg(p.scrim)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 this.dialog = None;
                 cx.notify();
             }))
             .child(
                 div()
-                    .id("modal")
-                    .w(px(if wide { 720. } else { 380. }))
-                    .max_h(relative(0.86))
+                    .id("dialog")
+                    .w(px(width))
+                    .max_w_full()
+                    .max_h_full()
                     .flex()
                     .flex_col()
-                    .bg(color(PALETTE.paper))
-                    .border(px(1.5))
-                    .border_color(color(PALETTE.ink))
-                    .shadow(hard_shadow(6.))
+                    .bg(p.dialog)
+                    .border_1()
+                    .border_color(p.line2)
+                    .rounded(px(12.))
+                    .shadow(dialog_shadow())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
                             .flex()
+                            .flex_none()
                             .items_center()
                             .justify_between()
-                            .px(px(12.))
-                            .py(px(8.))
-                            .bg(color(PALETTE.white))
-                            .border_b(px(BORDER))
-                            .border_color(color(PALETTE.ink))
-                            .font_weight(FontWeight::BOLD)
-                            .child(title.to_uppercase())
-                            .child(button("modal-close", "×", Tone::Ghost, false).on_click(cx.listener(|this, _, _, cx| {
+                            .h(px(46.))
+                            .pl(px(18.))
+                            .pr(px(10.))
+                            .border_b_1()
+                            .border_color(p.line)
+                            .child(title(p, heading.to_string()))
+                            .child(icon_button(p, "dialog-close", "ui/close.svg", 12., 28.).on_click(cx.listener(|this, _, _, cx| {
                                 this.dialog = None;
                                 cx.notify();
                             }))),
                     )
-                    .child(div().id("modal-body").p(px(14.)).flex().flex_col().gap(px(10.)).overflow_y_scroll().child(body))
-                    .when_some(footer, |this, footer| {
-                        this.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_end()
-                                .gap(px(8.))
-                                .px(px(12.))
-                                .py(px(10.))
-                                .border_t(px(BORDER))
-                                .border_color(color(PALETTE.grid))
-                                .child(footer),
-                        )
-                    }),
+                    .child(div().id("dialog-body").flex_1().min_h_0().overflow_y_scroll().px(px(18.)).py(px(16.)).flex().flex_col().gap(px(12.)).child(body))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(8.))
+                            .px(px(18.))
+                            .py(px(12.))
+                            .border_t_1()
+                            .border_color(p.line)
+                            .child(footer),
+                    ),
             )
             .into_any_element()
     }
 
-    fn render_dialog(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn cancel_button(&self, p: &Palette, label: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
+        button(p, "dialog-cancel", label, Tone::Outline, false).on_click(cx.listener(|this, _, _, cx| {
+            this.dialog = None;
+            cx.notify();
+        }))
+    }
+
+    fn render_dialog(&mut self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let dialog = self.dialog.as_ref()?;
         Some(match dialog {
-            Dialog::Prompt { title, input, .. } => {
-                let title = title.to_string();
-                let body = Input::new(input).into_any_element();
+            Dialog::Prompt { title: heading, input, .. } => {
+                let heading = heading.to_string();
+                let can_save = !input.read(cx).value().trim().is_empty();
+                let body = div().text_size(px(13.)).child(Input::new(input).h(px(34.))).into_any_element();
                 let footer = div()
                     .flex()
                     .gap(px(8.))
-                    .child(button("prompt-cancel", "Cancel", Tone::Normal, false).on_click(cx.listener(|this, _, _, cx| {
-                        this.dialog = None;
-                        cx.notify();
-                    })))
-                    .child(button("prompt-save", "Save", Tone::Primary, false).on_click(cx.listener(|this, _, window, cx| this.submit_prompt(window, cx))))
+                    .child(self.cancel_button(p, "Cancel", cx))
+                    .child(button(p, "prompt-save", "Save", Tone::Primary, !can_save).when(can_save, |this| this.on_click(cx.listener(|this, _, window, cx| this.submit_prompt(window, cx)))))
                     .into_any_element();
-                self.modal(&title, false, body, Some(footer), cx)
+                self.dialog_frame(p, &heading, 420., body, footer, cx)
             }
             Dialog::Confirm { message, .. } => {
-                let body = div().text_color(color(PALETTE.ink_soft)).child(message.clone()).into_any_element();
+                let body = div().text_size(px(13.)).text_color(p.text).child(message.clone()).into_any_element();
                 let footer = div()
                     .flex()
                     .gap(px(8.))
-                    .child(button("confirm-cancel", "Cancel", Tone::Normal, false).on_click(cx.listener(|this, _, _, cx| {
-                        this.dialog = None;
-                        cx.notify();
-                    })))
-                    .child(button("confirm-delete", "Delete", Tone::Danger, false).on_click(cx.listener(|this, _, window, cx| this.submit_confirm(window, cx))))
+                    .child(self.cancel_button(p, "Cancel", cx))
+                    .child(button(p, "confirm-delete", "Delete", Tone::Danger, false).on_click(cx.listener(|this, _, window, cx| this.submit_confirm(window, cx))))
                     .into_any_element();
-                self.modal("Confirm", false, body, Some(footer), cx)
+                self.dialog_frame(p, "Confirm", 420., body, footer, cx)
             }
             Dialog::Environments => {
                 let draft_id = self.env_draft_id;
+                let hover = p.hover;
                 let list = div()
                     .id("env-list")
                     .w(px(180.))
                     .flex_none()
-                    .bg(color(PALETTE.white))
-                    .border(px(BORDER))
-                    .border_color(color(PALETTE.ink))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
                     .overflow_y_scroll()
                     .children(self.environments.iter().map(|environment| {
                         let picked = environment.clone();
                         let active = Some(environment.id) == draft_id;
                         div()
                             .id(("env", environment.id as u64))
+                            .flex()
+                            .items_center()
+                            .h(px(30.))
                             .px(px(10.))
-                            .py(px(7.))
+                            .rounded(px(6.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .cursor_pointer()
-                            .map(|this| if active { this.bg(color(PALETTE.ink)).text_color(color(PALETTE.white)) } else { this.hover(|style| style.bg(color(PALETTE.mut_bg))) })
+                            .map(|this| if active { this.bg(p.select).text_color(p.text) } else { this.text_color(p.soft).hover(move |style| style.bg(hover)) })
                             .on_click(cx.listener(move |this, _, window, cx| this.load_env_draft(Some(picked.clone()), window, cx)))
                             .child(environment.name.clone())
                     }))
                     .child(
                         div()
                             .id("env-new")
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .h(px(30.))
                             .px(px(10.))
-                            .py(px(7.))
+                            .rounded(px(6.))
                             .cursor_pointer()
-                            .map(|this| if draft_id.is_none() { this.bg(color(PALETTE.ink)).text_color(color(PALETTE.white)) } else { this.hover(|style| style.bg(color(PALETTE.mut_bg))) })
+                            .map(|this| if draft_id.is_none() { this.bg(p.select).text_color(p.text) } else { this.text_color(p.muted).hover(move |style| style.bg(hover)) })
                             .on_click(cx.listener(|this, _, window, cx| this.load_env_draft(None, window, cx)))
-                            .child("＋ New"),
+                            .child(icon("ui/plus.svg", 12., p.muted))
+                            .child("New"),
                     );
                 let body = div()
                     .flex()
-                    .gap(px(12.))
-                    .min_h(px(280.))
+                    .gap(px(16.))
+                    .min_h(px(300.))
                     .child(list)
                     .child(
                         div()
@@ -698,9 +1039,9 @@ impl MarsApp {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(8.))
-                            .child(Input::new(&self.inputs.env_name))
-                            .child(div().text_color(color(PALETTE.ink_soft)).child("Use a variable anywhere in a request as {{name}}."))
+                            .gap(px(10.))
+                            .child(div().font_weight(FontWeight::MEDIUM).child(Input::new(&self.inputs.env_name).h(px(34.))))
+                            .child(div().text_size(px(12.5)).text_color(p.muted).child("Use a variable anywhere in a request as {{name}}."))
                             .child(self.inputs.env_variables.clone()),
                     )
                     .into_any_element();
@@ -710,125 +1051,145 @@ impl MarsApp {
                     .flex_1()
                     .gap(px(8.))
                     .when(draft_id.is_some(), |this| {
-                        this.child(button("env-delete", "Delete", Tone::Danger, false).on_click(cx.listener(|this, _, window, cx| this.delete_environment(window, cx))))
+                        this.child(button(p, "env-delete", "Delete", Tone::Danger, false).on_click(cx.listener(|this, _, window, cx| this.delete_environment(window, cx))))
                     })
                     .child(div().flex_1())
-                    .child(button("env-close", "Close", Tone::Normal, false).on_click(cx.listener(|this, _, _, cx| {
-                        this.dialog = None;
-                        cx.notify();
-                    })))
-                    .child(
-                        button("env-save", "Save", Tone::Primary, !can_save)
-                            .when(can_save, |this| this.on_click(cx.listener(|this, _, window, cx| this.save_environment(window, cx)))),
-                    )
+                    .child(self.cancel_button(p, "Close", cx))
+                    .child(button(p, "env-save", "Save", Tone::Primary, !can_save).when(can_save, |this| this.on_click(cx.listener(|this, _, window, cx| this.save_environment(window, cx)))))
                     .into_any_element();
-                self.modal("Environments", true, body, Some(footer), cx)
+                self.dialog_frame(p, "Environments", 760., body, footer, cx)
             }
             Dialog::Import => {
                 let has_curl = !self.inputs.curl.read(cx).value().trim().is_empty();
                 let body = div()
                     .flex()
                     .flex_col()
-                    .gap(px(10.))
+                    .gap(px(12.))
                     .child(
                         div()
                             .flex()
-                            .gap(px(10.))
+                            .gap(px(12.))
                             .child(
-                                card()
+                                card(p)
                                     .flex_1()
                                     .min_w_0()
-                                    .child(kicker("FILE"))
-                                    .child(div().font_weight(FontWeight::BOLD).text_size(px(13.5)).child("Export file"))
-                                    .child(div().text_color(color(PALETTE.ink_soft)).child("A Bruno export (.zip or .yml), a Postman Collection v2.1, or a Mars export (.json)."))
-                                    .child(button("import-file", "Choose file", Tone::Normal, false).on_click(cx.listener(|this, _, window, cx| this.import_file(window, cx)))),
+                                    .child(kicker(p, "FILE"))
+                                    .child(title(p, "Export file"))
+                                    .child(div().flex_1().text_size(px(12.5)).text_color(p.muted).child("A Bruno export (.zip or .yml), a Postman Collection v2.1, or a Mars export (.json)."))
+                                    .child(button(p, "import-file", "Choose file", Tone::Outline, false).on_click(cx.listener(|this, _, window, cx| this.import_file(window, cx)))),
                             )
                             .child(
-                                card()
+                                card(p)
                                     .flex_1()
                                     .min_w_0()
-                                    .child(kicker("FOLDER"))
-                                    .child(div().font_weight(FontWeight::BOLD).text_size(px(13.5)).child("Bruno collection"))
-                                    .child(div().text_color(color(PALETTE.ink_soft)).child("A folder with bruno.json or opencollection.yml. Reads .bru and .yml requests."))
-                                    .child(button("import-bruno", "Choose folder", Tone::Normal, false).on_click(cx.listener(|this, _, window, cx| this.import_bruno(window, cx)))),
+                                    .child(kicker(p, "FOLDER"))
+                                    .child(title(p, "Bruno collection"))
+                                    .child(div().flex_1().text_size(px(12.5)).text_color(p.muted).child("A folder with bruno.json or opencollection.yml. Reads .bru and .yml requests."))
+                                    .child(button(p, "import-bruno", "Choose folder", Tone::Outline, false).on_click(cx.listener(|this, _, window, cx| this.import_bruno(window, cx)))),
                             ),
                     )
                     .child(
-                        card()
-                            .child(kicker("CURL"))
-                            .child(div().w_full().child(Textarea::new(&self.inputs.curl)))
+                        card(p)
+                            .child(kicker(p, "CURL"))
+                            .child(div().w_full().font_family(MONO_FONT).text_size(px(12.5)).child(Textarea::new(&self.inputs.curl)))
                             .child(
-                                button("import-curl", "Add request", Tone::Primary, !has_curl)
+                                button(p, "import-curl", "Add request", Tone::Primary, !has_curl)
                                     .when(has_curl, |this| this.on_click(cx.listener(|this, _, window, cx| this.import_curl(window, cx)))),
                             ),
                     )
                     .into_any_element();
-                let footer = button("import-close", "Close", Tone::Normal, false)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.dialog = None;
-                        cx.notify();
-                    }))
-                    .into_any_element();
-                self.modal("Import", true, body, Some(footer), cx)
+                let footer = self.cancel_button(p, "Close", cx).into_any_element();
+                self.dialog_frame(p, "Import", 760., body, footer, cx)
             }
         })
     }
 }
 
-fn shell_center(content: AnyElement) -> Div {
-    div().flex().flex_1().min_h_0().items_center().justify_center().p(px(12.)).text_color(color(PALETTE.ink_soft)).child(content)
-}
-
-fn output_frame() -> Div {
-    div().flex_1().min_h_0().bg(color(PALETTE.white)).border(px(BORDER)).border_color(color(PALETTE.ink))
-}
-
-fn meta(label: &'static str, value: String) -> Div {
-    div().flex().gap(px(4.)).child(div().font_weight(FontWeight::BOLD).text_color(color(PALETTE.ink)).child(label)).child(value)
-}
-
 impl Render for MarsApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let main = if self.selected().is_some() {
-            div().flex().flex_col().size_full().child(self.render_editor(cx)).child(self.render_response(cx)).into_any_element()
-        } else {
-            div().flex().size_full().child(self.render_blank()).into_any_element()
-        };
-        let menu = self.render_menu(cx);
-        let dialog = self.render_dialog(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        if !self.focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
+        cx.on_next_frame(window, |this, _, cx| {
+            if this.inputs.url.read(cx).scroll_offset().x != this.url_offset.get() {
+                cx.notify();
+            }
+        });
+        let main = if self.selected().is_some() { self.render_request(&p, cx) } else { self.render_blank(&p, cx).into_any_element() };
+        let topbar = self.render_topbar(&p, cx);
+        let sidebar = self.render_sidebar(&p, cx);
+        let sidebar_handle = self.drag_handle(&p, "sidebar-handle", Drag::Sidebar, cx);
+        let statusbar = self.render_statusbar(&p, cx);
+        let menu = self.render_menu(&p, cx);
+        let dialog = self.render_dialog(&p, cx);
+        let dragging = self.drag.is_some();
 
         div()
             .id("mars")
+            .key_context("Mars")
             .track_focus(&self.focus)
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .font_family(mono_font())
-            .text_size(px(FONT_SIZE))
-            .line_height(px(FONT_SIZE * 1.5))
-            .text_color(color(PALETTE.ink))
-            .bg(color(PALETTE.paper))
+            .overflow_hidden()
+            .font_family(UI_FONT)
+            .text_size(px(13.))
+            .line_height(relative(1.4))
+            .text_color(p.text)
+            .bg(p.bg)
+            .when(dragging, |this| this.cursor_col_resize())
+            .on_action(cx.listener(|this, _: &crate::ui::actions::NewRequest, window, cx| this.new_request_here(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::ui::actions::NewCollection, window, cx| this.new_collection(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::ui::actions::ImportFile, window, cx| this.open_import(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::ui::actions::ExportWorkspace, _, cx| this.export(None, cx)))
+            .on_action(cx.listener(|this, _: &crate::ui::actions::EditEnvironments, window, cx| this.open_environments(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::ui::actions::SendRequest, window, cx| this.send(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::ui::actions::UseGalaxyTheme, _, cx| this.set_theme(ThemeName::Galaxy, cx)))
+            .on_action(cx.listener(|this, _: &crate::ui::actions::UseGraphiteTheme, _, cx| this.set_theme(ThemeName::Graphite, cx)))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                if this.drag.is_some() {
+                    this.drag_to(event.position, window, cx);
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_drag(cx)))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = event.keystroke.key.as_str();
-                if key == "escape" && this.close_overlay(cx) {
+                if key == "escape" && (this.close_overlay(cx) || this.cancel_send(window, cx)) {
                     cx.stop_propagation();
                 } else if key == "enter" && event.keystroke.modifiers.secondary(cx) && this.dialog.is_none() && this.selected().is_some() {
                     this.send(window, cx);
                     cx.stop_propagation();
+                } else if key == "enter" && matches!(this.dialog, Some(Dialog::Confirm { .. })) {
+                    this.submit_confirm(window, cx);
+                    cx.stop_propagation();
                 }
             }))
-            .child(self.render_topbar(cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.render_sidebar(cx))
-                    .child(div().relative().flex_1().min_w_0().flex().flex_col().child(grid_paper()).child(main)),
-            )
-            .child(self.render_statusbar(cx))
+            .child(starfield())
+            .child(topbar)
+            .child(div().flex().flex_1().min_h_0().child(sidebar).child(sidebar_handle).child(div().flex().flex_col().flex_1().min_w_0().child(main)))
+            .child(statusbar)
             .children(menu)
             .children(dialog)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::url_segments;
+
+    #[test]
+    fn splits_variables_out_of_a_url() {
+        assert_eq!(
+            url_segments("{{host}}/users/{{ id }}?x={"),
+            vec![
+                ("{{host}}".to_string(), Some("host".to_string())),
+                ("/users/".to_string(), None),
+                ("{{ id }}".to_string(), Some("id".to_string())),
+                ("?x={".to_string(), None),
+            ]
+        );
+        assert_eq!(url_segments("plain"), vec![("plain".to_string(), None)]);
     }
 }
