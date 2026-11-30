@@ -2,7 +2,7 @@
 
 A small local API client. Requests live in one SQLite file on your machine. No account, no cloud.
 
-Built with Tauri (Rust) and React. The macOS app is about 7 MB.
+Written in Rust with [gpui](https://gpui.rs) through [GPUI Kit](https://gpui-kit.com). One codebase for macOS, Windows and Linux.
 
 ## What it does
 
@@ -17,39 +17,41 @@ Edits save on their own, 0.4 seconds after you stop typing.
 
 ## Run
 
-```bash
-npm install
-npm run tauri dev      # run the app
-npm run tauri build    # build the app bundle
-```
-
-## Test
+Needs Rust 1.100 or newer.
 
 ```bash
-npm test                        # import and request-building logic
-cd src-tauri && cargo test      # database, HTTP and file commands
+cargo run              # run the app
+cargo test             # request building, imports, database, HTTP, files
+cargo bundle --release # build the app bundle (install with: cargo install cargo-bundle)
 ```
+
+On Linux, gpui needs the usual X11 / Wayland and Vulkan development packages.
 
 ## How it fits together
 
 ```
-React UI (src/)
-  lib/request.ts    fills in variables, builds the final request
-  lib/import/*      turns Mars / Postman / Bruno / cURL into one tree shape
-        |
-        |  Tauri commands
-        v
-Rust (src-tauri/src/)
-  db.rs      SQLite: workspaces, collections, items, environments
-  http.rs    sends the request with reqwest
-  files.rs   reads and writes import / export files
+src/ui/        gpui window: topbar, collection tree, request editor, response, dialogs
+  app.rs       state and actions (select, edit, send, import, export)
+  view.rs      drawing
+  kv_table.rs  the name / value table used for params, headers, form and variables
+src/theme.rs   colors, font and sizes in one place
+src/backend/
+  request.rs   fills in {{variables}}, builds the final request
+  import/      turns Mars / Postman / Bruno / cURL into one tree shape
+  db.rs        SQLite: workspaces, collections, items, environments, settings
+  http.rs      sends the request with reqwest on a background thread
+  files.rs     reads a Bruno collection folder
 ```
 
-Every importer produces the same tree, so the database has one import command.
+Every importer produces the same tree, so the database has one import path.
 
 ## Where data lives
 
-`mars.db` in the app data folder. On macOS: `~/Library/Application Support/dev.mantran.mars/`.
+`mars.db` in the app data folder, under `dev.mantran.mars/`:
+
+- macOS: `~/Library/Application Support/`
+- Windows: `%APPDATA%`
+- Linux: `~/.local/share/`
 
 A workspace export contains its environments, including any secrets in them. A single-collection export does not.
 
