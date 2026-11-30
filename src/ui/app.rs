@@ -1,0 +1,803 @@
+use crate::backend::db::{Db, Entity as Kind};
+use crate::backend::files::read_collection_directory;
+use crate::backend::http;
+use crate::backend::import::{parse_bruno, parse_curl, parse_file, stringify_mars};
+use crate::backend::model::{
+    AuthMode, BodyMode, Environment, EnvironmentInput, HttpResponse, ImportPayload, Item, ItemKind, KeyValue, Named, RequestData,
+};
+use crate::backend::request::{DEFAULT_TIMEOUT_MS, build_http_request};
+use crate::ui::kv_table::{KvChanged, KvTable};
+use gpui_kit::component::input::{EditorState, InputEvent, InputState, TextareaState};
+use gpui_kit::*;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+pub const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+const SAVE_DELAY: Duration = Duration::from_millis(400);
+
+pub type Run = Rc<dyn Fn(&mut MarsApp, &mut Window, &mut Context<MarsApp>)>;
+pub type Attempt = Rc<dyn Fn(&mut MarsApp, &mut Window, &mut Context<MarsApp>) -> Result<(), String>>;
+pub type Submit = Rc<dyn Fn(&mut MarsApp, String, &mut Window, &mut Context<MarsApp>) -> Result<(), String>>;
+
+pub struct MenuEntry {
+    pub label: SharedString,
+    pub danger: bool,
+    pub active: bool,
+    pub run: Run,
+}
+
+impl MenuEntry {
+    pub fn new(label: impl Into<SharedString>, run: impl Fn(&mut MarsApp, &mut Window, &mut Context<MarsApp>) + 'static) -> Self {
+        Self { label: label.into(), danger: false, active: false, run: Rc::new(run) }
+    }
+
+    pub fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+}
+
+pub struct Menu {
+    pub position: Point<Pixels>,
+    pub entries: Vec<MenuEntry>,
+}
+
+pub enum Dialog {
+    Prompt { title: SharedString, input: Entity<InputState>, submit: Submit, _subscription: Subscription },
+    Confirm { message: SharedString, confirm: Attempt },
+    Environments,
+    Import,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RequestTab {
+    Params,
+    Headers,
+    Body,
+    Auth,
+}
+
+impl RequestTab {
+    pub const ALL: [RequestTab; 4] = [RequestTab::Params, RequestTab::Headers, RequestTab::Body, RequestTab::Auth];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            RequestTab::Params => "Params",
+            RequestTab::Headers => "Headers",
+            RequestTab::Body => "Body",
+            RequestTab::Auth => "Auth",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ResponseTab {
+    Body,
+    Headers,
+}
+
+pub enum ResponseState {
+    Loading,
+    Done(HttpResponse),
+    Failed(String),
+}
+
+pub struct Inputs {
+    pub url: Entity<InputState>,
+    pub params: Entity<KvTable>,
+    pub headers: Entity<KvTable>,
+    pub body: Entity<EditorState>,
+    pub form: Entity<KvTable>,
+    pub token: Entity<InputState>,
+    pub username: Entity<InputState>,
+    pub password: Entity<InputState>,
+    pub response_body: Entity<EditorState>,
+    pub response_headers: Entity<EditorState>,
+    pub curl: Entity<TextareaState>,
+    pub env_name: Entity<InputState>,
+    pub env_variables: Entity<KvTable>,
+}
+
+pub struct MarsApp {
+    pub db: Db,
+    pub client: reqwest::blocking::Client,
+    pub workspaces: Vec<Named>,
+    pub workspace_id: Option<i64>,
+    pub collections: Vec<Named>,
+    pub items: Vec<Item>,
+    pub environments: Vec<Environment>,
+    pub environment_id: Option<i64>,
+    pub selected_id: Option<i64>,
+    pub responses: HashMap<i64, ResponseState>,
+    pub closed: HashSet<String>,
+    pub dialog: Option<Dialog>,
+    pub menu: Option<Menu>,
+    pub notice: Option<(String, bool)>,
+    pub request_tab: RequestTab,
+    pub response_tab: ResponseTab,
+    pub env_draft_id: Option<i64>,
+    pub inputs: Inputs,
+    pub focus: FocusHandle,
+    save_tasks: HashMap<i64, Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+pub fn data_path() -> PathBuf {
+    let directory = dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("dev.mantran.mars");
+    let _ = std::fs::create_dir_all(&directory);
+    directory.join("mars.db")
+}
+
+fn export_file_name(name: &str) -> String {
+    let mut output = String::new();
+    let mut gap = false;
+    for char in name.chars() {
+        if char.is_ascii_alphanumeric() || matches!(char, '_' | '.' | '-') {
+            output.push(char.to_ascii_lowercase());
+            gap = false;
+        } else if !gap {
+            output.push('-');
+            gap = true;
+        }
+    }
+    format!("{output}.mars.json")
+}
+
+fn pretty(body: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| serde_json::to_string_pretty(&value).ok())
+        .unwrap_or_else(|| body.to_string())
+}
+
+impl MarsApp {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let db = Db::open(&data_path()).unwrap_or_else(|error| {
+            eprintln!("mars: cannot open the database ({error}), using memory");
+            Db::memory().expect("memory database")
+        });
+        let input = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
+        };
+        let editor = |window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| EditorState::new(window, cx).language("json").line_number(false).soft_wrap(true))
+        };
+        let inputs = Inputs {
+            url: input("https://api.example.com/users or {{host}}/users", window, cx),
+            params: cx.new(|cx| KvTable::new("name", window, cx)),
+            headers: cx.new(|cx| KvTable::new("header", window, cx)),
+            body: editor(window, cx),
+            form: cx.new(|cx| KvTable::new("name", window, cx)),
+            token: input("token", window, cx),
+            username: input("username", window, cx),
+            password: cx.new(|cx| InputState::new(window, cx).placeholder("password").masked(true)),
+            response_body: editor(window, cx),
+            response_headers: editor(window, cx),
+            curl: cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .rows(5)
+                    .placeholder("curl -X POST https://api.example.com/users -H 'Content-Type: application/json' -d '{...}'")
+            }),
+            env_name: input("environment name", window, cx),
+            env_variables: cx.new(|cx| KvTable::new("variable", window, cx)),
+        };
+
+        let mut subscriptions = Vec::new();
+        subscriptions.push(cx.subscribe_in(&inputs.url, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::Change => this.sync_from_inputs(window, cx),
+            InputEvent::PressEnter { .. } => this.send(window, cx),
+            _ => {}
+        }));
+        for state in [&inputs.token, &inputs.username, &inputs.password] {
+            subscriptions.push(cx.subscribe_in(state, window, |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => this.sync_from_inputs(window, cx),
+                InputEvent::PressEnter { secondary: true, .. } => this.send(window, cx),
+                _ => {}
+            }));
+        }
+        subscriptions.push(cx.subscribe_in(&inputs.body, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.sync_from_inputs(window, cx);
+            }
+        }));
+        for table in [&inputs.params, &inputs.headers, &inputs.form] {
+            subscriptions.push(cx.subscribe_in(table, window, |this, _, _: &KvChanged, window, cx| this.sync_from_inputs(window, cx)));
+        }
+
+        let mut app = Self {
+            db,
+            client: http::client(),
+            workspaces: Vec::new(),
+            workspace_id: None,
+            collections: Vec::new(),
+            items: Vec::new(),
+            environments: Vec::new(),
+            environment_id: None,
+            selected_id: None,
+            responses: HashMap::new(),
+            closed: HashSet::new(),
+            dialog: None,
+            menu: None,
+            notice: None,
+            request_tab: RequestTab::Params,
+            response_tab: ResponseTab::Body,
+            env_draft_id: None,
+            inputs,
+            focus: cx.focus_handle(),
+            save_tasks: HashMap::new(),
+            _subscriptions: subscriptions,
+        };
+        app.start(window, cx);
+        app
+    }
+
+    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(list) = self.report(self.db.list_workspaces()) else {
+            return;
+        };
+        let saved = self.db.setting("workspace").and_then(|value| value.parse::<i64>().ok());
+        let id = saved.filter(|id| list.iter().any(|workspace| workspace.id == *id)).or(list.first().map(|workspace| workspace.id));
+        self.workspaces = list;
+        if let Some(id) = id {
+            self.switch_workspace(id, window, cx);
+        }
+    }
+
+    pub fn report<T>(&mut self, result: Result<T, String>) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(error) => {
+                self.notice = Some((error, true));
+                None
+            }
+        }
+    }
+
+    pub fn notify_ok(&mut self, text: impl Into<String>) {
+        self.notice = Some((text.into(), false));
+    }
+
+    pub fn workspace(&self) -> Option<&Named> {
+        self.workspaces.iter().find(|workspace| Some(workspace.id) == self.workspace_id)
+    }
+
+    pub fn selected(&self) -> Option<&Item> {
+        self.items.iter().find(|item| Some(item.id) == self.selected_id && item.kind == ItemKind::Request)
+    }
+
+    pub fn selected_data(&self) -> Option<RequestData> {
+        self.selected().and_then(|item| item.data.clone())
+    }
+
+    pub fn request_count(&self) -> usize {
+        self.items.iter().filter(|item| item.kind == ItemKind::Request).count()
+    }
+
+    pub fn switch_workspace(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace_id = Some(id);
+        let _ = self.db.set_setting("workspace", &id.to_string());
+        self.selected_id = None;
+        self.reload(window, cx);
+        let saved = self.db.setting(&format!("environment.{id}")).and_then(|value| value.parse::<i64>().ok());
+        self.environment_id = saved.filter(|saved| self.environments.iter().any(|environment| environment.id == *saved));
+        self.load_editor(window, cx);
+        cx.notify();
+    }
+
+    pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.workspace_id else {
+            return;
+        };
+        let loaded = (|| Ok::<_, String>((self.db.list_collections(id)?, self.db.list_items(id)?, self.db.list_environments(id)?)))();
+        if let Some((collections, items, environments)) = self.report(loaded) {
+            self.collections = collections;
+            self.items = items;
+            self.environments = environments;
+        }
+        if self.selected().is_none() && self.selected_id.is_some() {
+            self.selected_id = None;
+            self.load_editor(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn select_environment(&mut self, id: Option<i64>, cx: &mut Context<Self>) {
+        self.environment_id = id;
+        if let Some(workspace_id) = self.workspace_id {
+            let _ = self.db.set_setting(&format!("environment.{workspace_id}"), &id.map(|id| id.to_string()).unwrap_or_default());
+        }
+        cx.notify();
+    }
+
+    pub fn select(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_id == Some(id) {
+            return;
+        }
+        self.selected_id = Some(id);
+        self.request_tab = RequestTab::Params;
+        self.response_tab = ResponseTab::Body;
+        self.load_editor(window, cx);
+        cx.notify();
+    }
+
+    pub fn load_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let data = self.selected_data().unwrap_or_default();
+        let inputs = &self.inputs;
+        inputs.url.update(cx, |state, cx| state.set_value(data.url.clone(), window, cx));
+        inputs.params.update(cx, |table, cx| table.set_rows(&data.params, window, cx));
+        inputs.headers.update(cx, |table, cx| table.set_rows(&data.headers, window, cx));
+        inputs.body.update(cx, |state, cx| state.set_value(data.body.text.clone(), window, cx));
+        inputs.form.update(cx, |table, cx| table.set_rows(&data.body.form, window, cx));
+        inputs.token.update(cx, |state, cx| state.set_value(data.auth.token.clone(), window, cx));
+        inputs.username.update(cx, |state, cx| state.set_value(data.auth.username.clone(), window, cx));
+        inputs.password.update(cx, |state, cx| state.set_value(data.auth.password.clone(), window, cx));
+        self.load_response(window, cx);
+    }
+
+    pub fn load_response(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (body, headers) = match self.selected_id.and_then(|id| self.responses.get(&id)) {
+            Some(ResponseState::Done(response)) => (
+                pretty(&response.body),
+                response.headers.iter().map(|(name, value)| format!("{name}: {value}")).collect::<Vec<_>>().join("\n"),
+            ),
+            Some(ResponseState::Failed(error)) => (error.clone(), String::new()),
+            _ => (String::new(), String::new()),
+        };
+        self.inputs.response_body.update(cx, |state, cx| state.set_value(body, window, cx));
+        self.inputs.response_headers.update(cx, |state, cx| state.set_value(headers, window, cx));
+    }
+
+    fn sync_from_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut data) = self.selected_data() else {
+            return;
+        };
+        let inputs = &self.inputs;
+        data.url = inputs.url.read(cx).value().to_string();
+        data.params = inputs.params.read(cx).rows(cx);
+        data.headers = inputs.headers.read(cx).rows(cx);
+        data.body.text = inputs.body.read(cx).value().to_string();
+        data.body.form = inputs.form.read(cx).rows(cx);
+        data.auth.token = inputs.token.read(cx).value().to_string();
+        data.auth.username = inputs.username.read(cx).value().to_string();
+        data.auth.password = inputs.password.read(cx).value().to_string();
+        self.change_request(data, window, cx);
+    }
+
+    pub fn change_request(&mut self, data: RequestData, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected_id else {
+            return;
+        };
+        let Some(item) = self.items.iter_mut().find(|item| item.id == id) else {
+            return;
+        };
+        if item.data.as_ref() == Some(&data) {
+            return;
+        }
+        item.data = Some(data.clone());
+        let task = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            cx.background_executor().timer(SAVE_DELAY).await;
+            let _ = this.update(cx, |this, cx| {
+                this.save_tasks.remove(&id);
+                let result = this.db.update_item(id, &data);
+                this.report(result);
+                cx.notify();
+            });
+        });
+        self.save_tasks.insert(id, task);
+        cx.notify();
+    }
+
+    pub fn edit_request(&mut self, window: &mut Window, cx: &mut Context<Self>, edit: impl FnOnce(&mut RequestData)) {
+        if let Some(mut data) = self.selected_data() {
+            edit(&mut data);
+            self.change_request(data, window, cx);
+        }
+    }
+
+    pub fn set_method(&mut self, method: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let method = method.to_string();
+        self.edit_request(window, cx, |data| data.method = method);
+    }
+
+    pub fn set_body_mode(&mut self, mode: BodyMode, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_request(window, cx, |data| data.body.mode = mode);
+    }
+
+    pub fn set_auth_mode(&mut self, mode: AuthMode, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_request(window, cx, |data| data.auth.mode = mode);
+    }
+
+    pub fn is_sending(&self) -> bool {
+        self.selected_id.is_some_and(|id| matches!(self.responses.get(&id), Some(ResponseState::Loading)))
+    }
+
+    pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.selected() else {
+            return;
+        };
+        let id = item.id;
+        let Some(data) = item.data.clone() else {
+            return;
+        };
+        if data.url.trim().is_empty() || self.is_sending() {
+            return;
+        }
+        let variables: Vec<KeyValue> =
+            self.environments.iter().find(|environment| Some(environment.id) == self.environment_id).map(|environment| environment.variables.clone()).unwrap_or_default();
+        let request = build_http_request(&data, &variables, DEFAULT_TIMEOUT_MS);
+        let client = self.client.clone();
+        self.responses.insert(id, ResponseState::Loading);
+        self.load_response(window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { http::send(&client, request) }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.responses.insert(
+                    id,
+                    match result {
+                        Ok(response) => ResponseState::Done(response),
+                        Err(error) => ResponseState::Failed(error),
+                    },
+                );
+                if this.selected_id == Some(id) {
+                    this.load_response(window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn open_menu(&mut self, position: Point<Pixels>, entries: Vec<MenuEntry>, window: &mut Window, cx: &mut Context<Self>) {
+        let viewport = window.viewport_size();
+        let height = px(entries.len() as f32 * 28. + 8.);
+        let x = position.x.min(viewport.width - px(crate::theme::MENU_WIDTH + 10.)).max(px(4.));
+        let y = if position.y + height > viewport.height { (position.y - height).max(px(4.)) } else { position.y };
+        self.menu = Some(Menu { position: point(x, y), entries });
+        cx.notify();
+    }
+
+    pub fn run_menu_entry(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(run) = self.menu.take().and_then(|menu| menu.entries.get(index).map(|entry| entry.run.clone())) {
+            run(self, window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn close_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.menu.take().is_some() || self.dialog.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    pub fn prompt(
+        &mut self,
+        title: &str,
+        initial: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        submit: impl Fn(&mut MarsApp, String, &mut Window, &mut Context<MarsApp>) -> Result<(), String> + 'static,
+    ) {
+        let initial = initial.to_string();
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(initial));
+        input.update(cx, |state, cx| {
+            state.focus(window, cx);
+            state.select_all(window, cx);
+        });
+        let subscription = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.submit_prompt(window, cx);
+            }
+        });
+        self.menu = None;
+        self.dialog = Some(Dialog::Prompt { title: title.to_string().into(), input, submit: Rc::new(submit), _subscription: subscription });
+        cx.notify();
+    }
+
+    pub fn submit_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Dialog::Prompt { input, submit, .. }) = &self.dialog else {
+            return;
+        };
+        let value = input.read(cx).value().trim().to_string();
+        if value.is_empty() {
+            return;
+        }
+        let submit = submit.clone();
+        let result = submit(self, value, window, cx);
+        if self.report(result).is_some() {
+            self.dialog = None;
+        }
+        cx.notify();
+    }
+
+    pub fn confirm(&mut self, message: String, cx: &mut Context<Self>, action: impl Fn(&mut MarsApp, &mut Window, &mut Context<MarsApp>) -> Result<(), String> + 'static) {
+        self.menu = None;
+        self.dialog = Some(Dialog::Confirm { message: message.into(), confirm: Rc::new(action) });
+        cx.notify();
+    }
+
+    pub fn submit_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Dialog::Confirm { confirm, .. }) = &self.dialog else {
+            return;
+        };
+        let confirm = confirm.clone();
+        let result = confirm(self, window, cx);
+        if self.report(result).is_some() {
+            self.dialog = None;
+        }
+        cx.notify();
+    }
+
+    pub fn new_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt("New workspace", "New workspace", window, cx, |this, name, window, cx| {
+            let created = this.db.create_workspace(&name)?;
+            this.workspaces = this.db.list_workspaces()?;
+            this.switch_workspace(created.id, window, cx);
+            Ok(())
+        });
+    }
+
+    pub fn rename(&mut self, entity: Kind, id: i64, current: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt("Rename", current, window, cx, move |this, name, window, cx| {
+            this.db.rename(entity, id, &name)?;
+            if entity == Kind::Workspace {
+                this.workspaces = this.db.list_workspaces()?;
+            } else {
+                this.reload(window, cx);
+            }
+            Ok(())
+        });
+    }
+
+    pub fn delete_workspace(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace().cloned() else {
+            return;
+        };
+        self.confirm(format!("Delete workspace \"{}\" with all its collections and environments?", workspace.name), cx, move |this, window, cx| {
+            this.db.delete(Kind::Workspace, workspace.id)?;
+            this.workspaces = this.db.list_workspaces()?;
+            if let Some(first) = this.workspaces.first().map(|workspace| workspace.id) {
+                this.switch_workspace(first, window, cx);
+            }
+            Ok(())
+        });
+    }
+
+    pub fn new_collection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace_id) = self.workspace_id else {
+            return;
+        };
+        self.prompt("New collection", "New collection", window, cx, move |this, name, window, cx| {
+            this.db.create_collection(workspace_id, &name)?;
+            this.reload(window, cx);
+            Ok(())
+        });
+    }
+
+    pub fn new_item(&mut self, collection_id: i64, parent_id: Option<i64>, kind: ItemKind, window: &mut Window, cx: &mut Context<Self>) {
+        let title = if kind == ItemKind::Folder { "New folder" } else { "New request" };
+        self.prompt(title, title, window, cx, move |this, name, window, cx| {
+            let data = (kind == ItemKind::Request).then(RequestData::default);
+            let created = this.db.create_item(collection_id, parent_id, kind, &name, data.as_ref())?;
+            this.reload(window, cx);
+            if kind == ItemKind::Request {
+                this.select(created.id, window, cx);
+            }
+            Ok(())
+        });
+    }
+
+    pub fn duplicate(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
+        let result = self.db.create_item(item.collection_id, item.parent_id, item.kind, &format!("{} copy", item.name), item.data.as_ref());
+        if self.report(result).is_some() {
+            self.reload(window, cx);
+        }
+    }
+
+    pub fn delete_collection(&mut self, collection: &Named, cx: &mut Context<Self>) {
+        let id = collection.id;
+        self.confirm(format!("Delete collection \"{}\" and everything in it?", collection.name), cx, move |this, window, cx| {
+            this.db.delete(Kind::Collection, id)?;
+            this.reload(window, cx);
+            Ok(())
+        });
+    }
+
+    pub fn delete_item(&mut self, item: &Item, cx: &mut Context<Self>) {
+        let id = item.id;
+        self.confirm(format!("Delete \"{}\"?", item.name), cx, move |this, window, cx| {
+            this.db.delete(Kind::Item, id)?;
+            this.reload(window, cx);
+            Ok(())
+        });
+    }
+
+    pub fn toggle_closed(&mut self, key: String, cx: &mut Context<Self>) {
+        if !self.closed.remove(&key) {
+            self.closed.insert(key);
+        }
+        cx.notify();
+    }
+
+    pub fn open_environments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        let first = self.environments.first().cloned();
+        self.load_env_draft(first, window, cx);
+        self.dialog = Some(Dialog::Environments);
+        cx.notify();
+    }
+
+    pub fn load_env_draft(&mut self, environment: Option<Environment>, window: &mut Window, cx: &mut Context<Self>) {
+        let (id, name, variables) = match environment {
+            Some(environment) => (Some(environment.id), environment.name, environment.variables),
+            None => (None, "New environment".to_string(), Vec::new()),
+        };
+        self.env_draft_id = id;
+        self.inputs.env_name.update(cx, |state, cx| state.set_value(name, window, cx));
+        self.inputs.env_variables.update(cx, |table, cx| table.set_rows(&variables, window, cx));
+        cx.notify();
+    }
+
+    pub fn save_environment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace_id) = self.workspace_id else {
+            return;
+        };
+        let name = self.inputs.env_name.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        let variables: Vec<KeyValue> = self.inputs.env_variables.read(cx).rows(cx).into_iter().filter(|variable| !variable.name.is_empty()).collect();
+        let result = self.db.save_environment(self.env_draft_id, workspace_id, &name, &variables).and_then(|saved| Ok((saved, self.db.list_environments(workspace_id)?)));
+        if let Some((saved, environments)) = self.report(result) {
+            self.environments = environments;
+            self.load_env_draft(Some(saved), window, cx);
+            self.notify_ok("Environment saved");
+        }
+        cx.notify();
+    }
+
+    pub fn delete_environment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(id), Some(workspace_id)) = (self.env_draft_id, self.workspace_id) else {
+            return;
+        };
+        let result = self.db.delete(Kind::Environment, id).and_then(|_| self.db.list_environments(workspace_id));
+        if let Some(environments) = self.report(result) {
+            self.environments = environments;
+            if self.environment_id == Some(id) {
+                self.select_environment(None, cx);
+            }
+            let first = self.environments.first().cloned();
+            self.load_env_draft(first, window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.inputs.curl.update(cx, |state, cx| state.set_value("", window, cx));
+        self.dialog = Some(Dialog::Import);
+        cx.notify();
+    }
+
+    fn import_payload(&mut self, payload: ImportPayload, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let workspace_id = self.workspace_id.ok_or("No workspace")?;
+        self.db.import(workspace_id, &payload.collections, &payload.environments)?;
+        self.reload(window, cx);
+        self.dialog = None;
+        let names = payload.collections.iter().map(|collection| collection.name.as_str()).collect::<Vec<_>>().join(", ");
+        self.notify_ok(format!("Imported {names}"));
+        Ok(())
+    }
+
+    fn pick_path(&mut self, directories: bool, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut MarsApp, PathBuf, &mut Window, &mut Context<MarsApp>) -> Result<(), String> + 'static) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions { files: !directories, directories, multiple: false, prompt: None });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                let result = then(this, path, window, cx);
+                this.report(result);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn import_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_path(false, window, cx, |this, path, window, cx| {
+            let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
+            let payload = parse_file(&path, &bytes)?;
+            this.import_payload(payload, window, cx)
+        });
+    }
+
+    pub fn import_bruno(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_path(true, window, cx, |this, path, window, cx| {
+            let files = read_collection_directory(&path)?;
+            let directory_name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "Bruno collection".into());
+            let payload = parse_bruno(&files, &directory_name)?;
+            this.import_payload(payload, window, cx)
+        });
+    }
+
+    pub fn import_curl(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let command = self.inputs.curl.read(cx).value().to_string();
+        let result = (|| -> Result<(), String> {
+            let workspace_id = self.workspace_id.ok_or("No workspace")?;
+            let node = parse_curl(&command)?;
+            let collection_id = match self.selected().map(|item| item.collection_id).or(self.collections.first().map(|collection| collection.id)) {
+                Some(id) => id,
+                None => self.db.create_collection(workspace_id, "Imported")?.id,
+            };
+            let created = self.db.create_item(collection_id, None, ItemKind::Request, &node.name, node.request.as_ref())?;
+            self.reload(window, cx);
+            self.select(created.id, window, cx);
+            self.dialog = None;
+            Ok(())
+        })();
+        self.report(result);
+        cx.notify();
+    }
+
+    pub fn export(&mut self, collection: Option<Named>, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace().cloned() else {
+            return;
+        };
+        let Some(trees) = self.report(self.db.export(workspace.id, collection.as_ref().map(|collection| collection.id))) else {
+            return;
+        };
+        let environments: Vec<EnvironmentInput> = if collection.is_some() {
+            Vec::new()
+        } else {
+            self.environments.iter().map(|environment| EnvironmentInput { name: environment.name.clone(), variables: environment.variables.clone() }).collect()
+        };
+        let content = stringify_mars(&trees, &environments);
+        let name = export_file_name(collection.as_ref().map(|collection| collection.name.as_str()).unwrap_or(&workspace.name));
+        let directory = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default();
+        let receiver = cx.prompt_for_new_path(&directory, Some(&name));
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let Ok(Ok(Some(path))) = receiver.await else {
+                return;
+            };
+            let result = std::fs::write(&path, content).map_err(|error| error.to_string());
+            let _ = this.update(cx, |this, cx| {
+                if this.report(result).is_some() {
+                    this.notify_ok(format!("Exported to {}", path.display()));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{export_file_name, pretty};
+
+    #[test]
+    fn export_names_are_file_safe() {
+        assert_eq!(export_file_name("My Workspace"), "my-workspace.mars.json");
+        assert_eq!(export_file_name("Users API v2.1"), "users-api-v2.1.mars.json");
+        assert_eq!(export_file_name("a  /  b"), "a-b.mars.json");
+    }
+
+    #[test]
+    fn pretty_prints_json_and_keeps_other_text() {
+        assert_eq!(pretty("{\"a\":1}"), "{\n  \"a\": 1\n}");
+        assert_eq!(pretty("plain"), "plain");
+    }
+}
