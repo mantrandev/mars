@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <clipPath id="tile">
+      <rect x="100" y="100" width="824" height="824" rx="185"/>
+    </clipPath>
+    <clipPath id="planet">
+      <circle cx="512" cy="512" r="212"/>
+    </clipPath>
+    <clipPath id="back">
+      <rect x="0" y="0" width="1024" height="512" transform="rotate(-22 512 512)"/>
+    </clipPath>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#3D1911"/>
+  <g clip-path="url(#tile)" stroke="#55261B" stroke-width="5">
+    <path d="M203 100V924M306 100V924M409 100V924M512 100V924M615 100V924M718 100V924M821 100V924"/>
+    <path d="M100 203H924M100 306H924M100 409H924M100 512H924M100 615H924M100 718H924M100 821H924"/>
+  </g>
+  <rect x="112" y="112" width="800" height="800" rx="173" fill="none" stroke="#1E0B07" stroke-width="24"/>
+  <circle cx="512" cy="512" r="212" fill="#7E2A17"/>
+  <g clip-path="url(#planet)">
+    <circle cx="478" cy="476" r="212" fill="#B4472A"/>
+    <circle cx="430" cy="410" r="38" fill="#96381F"/>
+    <circle cx="560" cy="380" r="20" fill="#96381F"/>
+    <circle cx="385" cy="560" r="24" fill="#96381F"/>
+  </g>
+  <circle cx="512" cy="512" r="212" fill="none" stroke="#1E0B07" stroke-width="24"/>
+  <g transform="rotate(-22 512 512)" fill="none">
+    <ellipse cx="512" cy="512" rx="372" ry="112" stroke="#1E0B07" stroke-width="72"/>
+    <ellipse cx="512" cy="512" rx="372" ry="112" stroke="#E6B48E" stroke-width="28"/>
+  </g>
+  <g clip-path="url(#back)">
+    <circle cx="512" cy="512" r="212" fill="#7E2A17"/>
+    <g clip-path="url(#planet)">
+      <circle cx="478" cy="476" r="212" fill="#B4472A"/>
+      <circle cx="430" cy="410" r="38" fill="#96381F"/>
+      <circle cx="560" cy="380" r="20" fill="#96381F"/>
+      <circle cx="385" cy="560" r="24" fill="#96381F"/>
+    </g>
+    <circle cx="512" cy="512" r="212" fill="none" stroke="#1E0B07" stroke-width="24"/>
+  </g>
+  <g transform="rotate(-22 512 512)">
+    <circle cx="775" cy="591" r="40" fill="#F6E3D3" stroke="#1E0B07" stroke-width="22"/>
+  </g>
+</svg>
