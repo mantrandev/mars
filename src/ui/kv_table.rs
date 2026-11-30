@@ -1,6 +1,6 @@
 use crate::backend::model::KeyValue;
-use crate::theme::{BORDER, PALETTE, color};
-use crate::ui::widgets::{Tone, button};
+use crate::theme::{MONO_FONT, palette};
+use crate::ui::widgets::{checkbox, icon_button, kicker};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -17,13 +17,14 @@ struct Row {
 pub struct KvTable {
     rows: Vec<Row>,
     name_placeholder: SharedString,
+    name_header: SharedString,
 }
 
 impl EventEmitter<KvChanged> for KvTable {}
 
 impl KvTable {
-    pub fn new(name_placeholder: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut table = Self { rows: Vec::new(), name_placeholder: name_placeholder.to_string().into() };
+    pub fn new(name_placeholder: &str, name_header: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut table = Self { rows: Vec::new(), name_placeholder: name_placeholder.to_string().into(), name_header: name_header.to_string().into() };
         table.push_row(KeyValue::on("", ""), window, cx);
         table
     }
@@ -93,42 +94,57 @@ impl KvTable {
     }
 }
 
-fn checkbox(checked: bool, disabled: bool) -> Div {
-    let base = div()
-        .size(px(13.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .border(px(BORDER))
-        .border_color(color(if checked { PALETTE.rust } else { PALETTE.ink_soft }))
-        .bg(color(if checked { PALETTE.rust } else { PALETTE.white }))
-        .text_color(color(PALETTE.white))
-        .text_size(px(10.))
-        .child(if checked { "✓" } else { "" });
-    if disabled { base.opacity(0.45) } else { base.cursor_pointer() }
-}
-
 impl Render for KvTable {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
         let last = self.rows.len().saturating_sub(1);
-        div().flex().flex_col().gap(px(4.)).children(self.rows.iter().enumerate().map(|(index, row)| {
+        let header = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(div().w(px(20.)).flex_none())
+            .child(kicker(&p, self.name_header.clone()).w(relative(0.42)).flex_none())
+            .child(kicker(&p, "VALUE").flex_1())
+            .child(div().w(px(28.)).flex_none());
+        div().flex().flex_col().gap(px(6.)).child(header).children(self.rows.iter().enumerate().map(|(index, row)| {
             let is_placeholder = index == last;
-            let checked = if is_placeholder { true } else { row.enabled };
+            let checked = is_placeholder || row.enabled;
+            let dimmed = !is_placeholder && !row.enabled;
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(8.))
                 .child(
                     div()
                         .id(("kv-check", index))
-                        .child(checkbox(checked, is_placeholder))
-                        .when(!is_placeholder, |this| this.on_click(cx.listener(move |this, _, _, cx| this.toggle(index, cx)))),
+                        .w(px(20.))
+                        .flex_none()
+                        .flex()
+                        .justify_center()
+                        .child(checkbox(&p, checked, is_placeholder))
+                        .when(!is_placeholder, |this| this.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.toggle(index, cx)))),
                 )
-                .child(div().flex_1().child(Input::new(&row.name)))
-                .child(div().flex_1().child(Input::new(&row.value)))
                 .child(
-                    button(("kv-remove", index), "×", Tone::Ghost, is_placeholder)
+                    div()
+                        .w(relative(0.42))
+                        .flex_none()
+                        .font_family(MONO_FONT)
+                        .text_size(px(12.5))
+                        .when(dimmed, |this| this.opacity(0.5))
+                        .child(Input::new(&row.name).h(px(32.))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family(MONO_FONT)
+                        .text_size(px(12.5))
+                        .when(dimmed, |this| this.opacity(0.5))
+                        .child(Input::new(&row.value).h(px(32.))),
+                )
+                .child(
+                    icon_button(&p, ("kv-remove", index), "ui/close.svg", 12., 28.)
+                        .when(is_placeholder, |this| this.opacity(0.35).cursor_default())
                         .when(!is_placeholder, |this| this.on_click(cx.listener(move |this, _, _, cx| this.remove(index, cx)))),
                 )
         }))
