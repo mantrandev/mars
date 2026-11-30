@@ -1,8 +1,11 @@
 use super::model::{HttpRequest, HttpResponse};
 use std::time::{Duration, Instant};
 
+pub const USER_AGENT: &str = concat!("mars/", env!("CARGO_PKG_VERSION"));
+pub const ACCEPT_ENCODING: &str = "gzip, br, deflate";
+
 pub fn client() -> reqwest::blocking::Client {
-    reqwest::blocking::Client::builder().user_agent("mars/0.1").build().expect("http client")
+    reqwest::blocking::Client::builder().user_agent(USER_AGENT).build().expect("http client")
 }
 
 pub fn send(client: &reqwest::blocking::Client, request: HttpRequest) -> Result<HttpResponse, String> {

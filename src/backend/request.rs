@@ -178,6 +178,40 @@ pub fn build_http_request(data: &RequestData, environment: &[KeyValue], timeout_
     HttpRequest { method: data.method.clone(), url, headers, body, timeout_ms }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuntimeHeader {
+    pub name: String,
+    pub value: String,
+    pub source: &'static str,
+}
+
+pub fn runtime_headers(data: &RequestData, environment: &[KeyValue]) -> Vec<RuntimeHeader> {
+    let typed: Vec<String> = data.headers.iter().filter(|header| header.is_active()).map(|header| header.name.to_ascii_lowercase()).collect();
+    let built = build_http_request(data, environment, DEFAULT_TIMEOUT_MS);
+    let mut headers: Vec<RuntimeHeader> = built
+        .headers
+        .iter()
+        .filter(|(name, _)| !typed.contains(&name.to_ascii_lowercase()))
+        .map(|(name, value)| RuntimeHeader {
+            name: name.clone(),
+            value: value.clone(),
+            source: if name.eq_ignore_ascii_case("authorization") { "from Auth" } else { "from Body" },
+        })
+        .collect();
+    let defaults = [
+        ("User-Agent", crate::backend::http::USER_AGENT.to_string()),
+        ("Accept", "*/*".to_string()),
+        ("Accept-Encoding", crate::backend::http::ACCEPT_ENCODING.to_string()),
+        ("Host", "<derived from request URL>".to_string()),
+    ];
+    for (name, value) in defaults {
+        if !typed.contains(&name.to_ascii_lowercase()) {
+            headers.push(RuntimeHeader { name: name.into(), value, source: "added by Mars" });
+        }
+    }
+    headers
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,6 +240,28 @@ mod tests {
     fn formats_iso_timestamps_in_utc() {
         assert_eq!(iso_timestamp(0, 0), "1970-01-01T00:00:00.000Z");
         assert_eq!(iso_timestamp(1_709_210_096, 7), "2024-02-29T12:34:56.007Z");
+    }
+
+    #[test]
+    fn lists_headers_mars_adds_on_top_of_the_typed_ones() {
+        let data = RequestData {
+            url: "a.test".into(),
+            headers: vec![KeyValue::on("accept", "application/json")],
+            body: Body { mode: BodyMode::Json, text: "{}".into(), form: vec![] },
+            auth: Auth { mode: AuthMode::Bearer, token: "t".into(), ..Auth::default() },
+            ..RequestData::default()
+        };
+        let names: Vec<(String, &str)> = runtime_headers(&data, &[]).into_iter().map(|header| (header.name, header.source)).collect();
+        assert_eq!(
+            names,
+            vec![
+                ("Authorization".to_string(), "from Auth"),
+                ("Content-Type".to_string(), "from Body"),
+                ("User-Agent".to_string(), "added by Mars"),
+                ("Accept-Encoding".to_string(), "added by Mars"),
+                ("Host".to_string(), "added by Mars"),
+            ]
+        );
     }
 
     #[test]
