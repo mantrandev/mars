@@ -15,6 +15,17 @@ fn ui_icon(path: &str) -> Option<&'static [u8]> {
         "ui/check.svg" => include_bytes!("../../assets/ui/check.svg"),
         "ui/theme.svg" => include_bytes!("../../assets/ui/theme.svg"),
         "ui/copy.svg" => include_bytes!("../../assets/ui/copy.svg"),
+        "ui/search.svg" => include_bytes!("../../assets/ui/search.svg"),
+        "ui/terminal.svg" => include_bytes!("../../assets/ui/terminal.svg"),
+        "ui/download.svg" => include_bytes!("../../assets/ui/download.svg"),
+        "ui/trash.svg" => include_bytes!("../../assets/ui/trash.svg"),
+        "ui/network.svg" => include_bytes!("../../assets/ui/network.svg"),
+        "ui/gauge.svg" => include_bytes!("../../assets/ui/gauge.svg"),
+        "ui/console.svg" => include_bytes!("../../assets/ui/console.svg"),
+        "ui/cpu.svg" => include_bytes!("../../assets/ui/cpu.svg"),
+        "ui/memory.svg" => include_bytes!("../../assets/ui/memory.svg"),
+        "ui/clock.svg" => include_bytes!("../../assets/ui/clock.svg"),
+        "ui/hash.svg" => include_bytes!("../../assets/ui/hash.svg"),
         _ => return None,
     })
 }

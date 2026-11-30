@@ -418,7 +418,7 @@ impl MarsApp {
         };
         let content = match self.request_tab {
             RequestTab::Params => div().child(self.inputs.params.clone()).into_any_element(),
-            RequestTab::Headers => div().child(self.inputs.headers.clone()).into_any_element(),
+            RequestTab::Headers => div().child(self.render_runtime_headers(p)).child(kicker(p, "REQUEST HEADERS").mb(px(6.))).child(self.inputs.headers.clone()).into_any_element(),
             RequestTab::Body => div()
                 .flex()
                 .flex_col()
@@ -519,7 +519,7 @@ impl MarsApp {
                         .child(pill(shortcut("Enter"), p.line, p.soft)),
                 )
                 .into_any_element(),
-            Some(ResponseState::Loading(_)) => shell
+            Some(ResponseState::Loading { started, .. }) => shell
                 .child(header)
                 .child(
                     div()
@@ -530,6 +530,14 @@ impl MarsApp {
                         .justify_center()
                         .gap(px(12.))
                         .text_color(p.muted)
+                        .child(
+                            div()
+                                .font_family(MONO_FONT)
+                                .text_size(px(28.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.text)
+                                .child(format!("{:.1}s", started.elapsed().as_secs_f32())),
+                        )
                         .child("Sending request…")
                         .child(button(p, "cancel-response", "Cancel request", Tone::Outline, false).on_click(cx.listener(|this, _, window, cx| {
                             this.cancel_send(window, cx);
@@ -584,6 +592,16 @@ impl MarsApp {
                                 icon_button(p, "copy-response", "ui/copy.svg", 14., 26.)
                                     .tooltip(|window, cx| Tooltip::new("Copy response").build(window, cx))
                                     .on_click(cx.listener(|this, _, _, cx| this.copy_response(cx))),
+                            )
+                            .child(
+                                icon_button(p, "save-response", "ui/download.svg", 14., 26.)
+                                    .tooltip(|window, cx| Tooltip::new("Save response to a file").build(window, cx))
+                                    .on_click(cx.listener(|this, _, _, cx| this.save_response(cx))),
+                            )
+                            .child(
+                                icon_button(p, "clear-response", "ui/trash.svg", 14., 26.)
+                                    .tooltip(|window, cx| Tooltip::new("Clear response").build(window, cx))
+                                    .on_click(cx.listener(|this, _, window, cx| this.clear_response(window, cx))),
                             ),
                     )
                     .child(if empty_body {
@@ -825,7 +843,7 @@ impl MarsApp {
                 }))
             })
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text))
-            .child(div().flex_none().font_family(MONO_FONT).text_color(p.dim).child(format!("{} · Send", shortcut("Enter"))))
+            .child(self.render_statusbar_actions(p, cx))
     }
 
     fn render_menu(&mut self, p: &Palette, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -961,6 +979,10 @@ impl MarsApp {
 
     fn render_dialog(&mut self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let dialog = self.dialog.as_ref()?;
+        if let Dialog::Search { input, selected, .. } = dialog {
+            let (input, selected) = (input.clone(), *selected);
+            return Some(self.render_search(p, &input, selected, cx));
+        }
         Some(match dialog {
             Dialog::Prompt { title: heading, input, .. } => {
                 let heading = heading.to_string();
@@ -1059,6 +1081,7 @@ impl MarsApp {
                     .into_any_element();
                 self.dialog_frame(p, "Environments", 760., body, footer, cx)
             }
+            Dialog::Search { .. } => return None,
             Dialog::Import => {
                 let has_curl = !self.inputs.curl.read(cx).value().trim().is_empty();
                 let body = div()
@@ -1108,7 +1131,7 @@ impl MarsApp {
 impl Render for MarsApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        if !self.focus.contains_focused(window, cx) {
+        if self.dialog.is_none() && !self.focus.contains_focused(window, cx) {
             window.focus(&self.focus, cx);
         }
         cx.on_next_frame(window, |this, _, cx| {
@@ -1116,7 +1139,12 @@ impl Render for MarsApp {
                 cx.notify();
             }
         });
-        let main = if self.selected().is_some() { self.render_request(&p, cx) } else { self.render_blank(&p, cx).into_any_element() };
+        let main = if self.selected().is_some() {
+            div().flex().flex_col().size_full().child(self.render_request_tabs(&p, cx)).child(div().flex_1().min_h_0().child(self.render_request(&p, cx))).into_any_element()
+        } else {
+            self.render_blank(&p, cx).into_any_element()
+        };
+        let devtools = self.render_devtools(&p, cx);
         let topbar = self.render_topbar(&p, cx);
         let sidebar = self.render_sidebar(&p, cx);
         let sidebar_handle = self.drag_handle(&p, "sidebar-handle", Drag::Sidebar, cx);
@@ -1146,6 +1174,15 @@ impl Render for MarsApp {
             .on_action(cx.listener(|this, _: &crate::ui::actions::ExportWorkspace, _, cx| this.export(None, cx)))
             .on_action(cx.listener(|this, _: &crate::ui::actions::EditEnvironments, window, cx| this.open_environments(window, cx)))
             .on_action(cx.listener(|this, _: &crate::ui::actions::SendRequest, window, cx| this.send(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::ui::actions::SearchRequests, window, cx| this.open_search(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::ui::actions::ToggleDevTools, _, cx| this.toggle_devtools(cx)))
+            .on_action(cx.listener(|this, _: &crate::ui::actions::CloseTab, window, cx| {
+                if !this.close_current_tab(window, cx) {
+                    window.remove_window();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &crate::ui::actions::NextTab, window, cx| this.cycle_tab(1, window, cx)))
+            .on_action(cx.listener(|this, _: &crate::ui::actions::PreviousTab, window, cx| this.cycle_tab(-1, window, cx)))
             .on_action(cx.listener(|this, _: &crate::ui::actions::UseGalaxyTheme, _, cx| this.set_theme(ThemeName::Galaxy, cx)))
             .on_action(cx.listener(|this, _: &crate::ui::actions::UseGraphiteTheme, _, cx| this.set_theme(ThemeName::Graphite, cx)))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
@@ -1156,7 +1193,10 @@ impl Render for MarsApp {
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_drag(cx)))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = event.keystroke.key.as_str();
-                if key == "escape" && (this.close_overlay(cx) || this.cancel_send(window, cx)) {
+                if matches!(this.dialog, Some(Dialog::Search { .. })) && (key == "down" || key == "up") {
+                    this.move_search(if key == "down" { 1 } else { -1 }, cx);
+                    cx.stop_propagation();
+                } else if key == "escape" && (this.close_overlay(cx) || this.cancel_send(window, cx)) {
                     cx.stop_propagation();
                 } else if key == "enter" && event.keystroke.modifiers.secondary(cx) && this.dialog.is_none() && this.selected().is_some() {
                     this.send(window, cx);
@@ -1169,6 +1209,7 @@ impl Render for MarsApp {
             .child(starfield())
             .child(topbar)
             .child(div().flex().flex_1().min_h_0().child(sidebar).child(sidebar_handle).child(div().flex().flex_col().flex_1().min_w_0().child(main)))
+            .children(devtools)
             .child(statusbar)
             .children(menu)
             .children(dialog)

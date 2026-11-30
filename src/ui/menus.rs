@@ -11,7 +11,12 @@ macro_rules! shortcut {
 pub fn install(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(shortcut!("q"), Quit, None),
-        KeyBinding::new(shortcut!("w"), CloseWindow, None),
+        KeyBinding::new(shortcut!("w"), CloseTab, None),
+        KeyBinding::new(shortcut!("shift-w"), CloseWindow, None),
+        KeyBinding::new(shortcut!("k"), SearchRequests, None),
+        KeyBinding::new(shortcut!("j"), ToggleDevTools, None),
+        KeyBinding::new("ctrl-tab", NextTab, None),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
         KeyBinding::new(shortcut!("m"), Minimize, None),
         KeyBinding::new(shortcut!("h"), HideMars, None),
         KeyBinding::new(shortcut!("alt-h"), HideOthers, None),
@@ -75,6 +80,7 @@ pub fn install(cx: &mut App) {
             MenuItem::action("Import…", ImportFile),
             MenuItem::action("Export Workspace…", ExportWorkspace),
             MenuItem::separator(),
+            MenuItem::action("Close Tab", CloseTab),
             MenuItem::action("Close Window", CloseWindow),
         ]),
         Menu::new("Edit").items([
@@ -87,7 +93,16 @@ pub fn install(cx: &mut App) {
             MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
         ]),
         Menu::new("Request").items([MenuItem::action("Send", SendRequest), MenuItem::separator(), MenuItem::action("Environments…", EditEnvironments)]),
-        Menu::new("View").items([MenuItem::action("Galaxy Theme", UseGalaxyTheme), MenuItem::action("Graphite Theme", UseGraphiteTheme)]),
+        Menu::new("View").items([
+            MenuItem::action("Search…", SearchRequests),
+            MenuItem::action("Dev Tools", ToggleDevTools),
+            MenuItem::separator(),
+            MenuItem::action("Next Tab", NextTab),
+            MenuItem::action("Previous Tab", PreviousTab),
+            MenuItem::separator(),
+            MenuItem::action("Galaxy Theme", UseGalaxyTheme),
+            MenuItem::action("Graphite Theme", UseGraphiteTheme),
+        ]),
         Menu::new("Window").items([MenuItem::action("Minimize", Minimize), MenuItem::action("Zoom", Zoom)]),
     ]);
 }

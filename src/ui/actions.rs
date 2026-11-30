@@ -18,6 +18,11 @@ actions!(
         EditEnvironments,
         SendRequest,
         UseGalaxyTheme,
-        UseGraphiteTheme
+        UseGraphiteTheme,
+        SearchRequests,
+        ToggleDevTools,
+        CloseTab,
+        NextTab,
+        PreviousTab
     ]
 );

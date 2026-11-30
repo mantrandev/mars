@@ -1,7 +1,9 @@
 pub mod actions;
 pub mod app;
 pub mod assets;
+pub mod devtools;
 pub mod kv_table;
 pub mod menus;
+pub mod panels;
 pub mod view;
 pub mod widgets;
