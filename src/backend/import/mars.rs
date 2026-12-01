@@ -30,31 +30,38 @@ pub fn parse_mars(file: &Value) -> Result<ImportPayload, String> {
     if file.get("mars").and_then(Value::as_i64) != Some(MARS_FORMAT_VERSION) {
         return Err("Not a Mars export file".into());
     }
-    let array = |key: &str| file.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+    let array = |value: &Value, key: &str| value.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
     Ok(ImportPayload {
-        collections: array("collections")
+        collections: array(file, "collections")
             .iter()
-            .map(|collection| CollectionTree { name: name_or(collection.get("name"), "Collection"), items: nodes(collection.get("items")) })
-            .collect(),
-        environments: array("environments")
-            .iter()
-            .map(|environment| EnvironmentInput {
-                name: name_or(environment.get("name"), "Environment"),
-                variables: environment
-                    .get("variables")
-                    .and_then(Value::as_array)
-                    .map(|variables| {
-                        variables
-                            .iter()
-                            .map(|variable| {
-                                KeyValue::new(text(variable.get("name")), text(variable.get("value")), variable.get("enabled") != Some(&Value::Bool(false)))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default(),
+            .map(|collection| CollectionTree {
+                name: name_or(collection.get("name"), "Collection"),
+                items: nodes(collection.get("items")),
+                environments: array(collection, "environments").iter().map(environment_input).collect(),
             })
             .collect(),
+        environments: array(file, "environments").iter().map(environment_input).collect(),
     })
+}
+
+fn environment_input(environment: &Value) -> EnvironmentInput {
+    EnvironmentInput {
+        name: name_or(environment.get("name"), "Environment"),
+        variables: environment
+            .get("variables")
+            .and_then(Value::as_array)
+            .map(|variables| {
+                variables
+                    .iter()
+                    .map(|variable| KeyValue::new(text(variable.get("name")), text(variable.get("value")), variable.get("enabled") != Some(&Value::Bool(false))))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }
+}
+
+fn environments_json(environments: &[EnvironmentInput]) -> Vec<Value> {
+    environments.iter().map(|environment| json!({ "name": environment.name, "variables": environment.variables })).collect()
 }
 
 fn node_json(node: &TreeNode) -> Value {
@@ -74,12 +81,15 @@ pub fn stringify_mars(collections: &[CollectionTree], environments: &[Environmen
         "mars": MARS_FORMAT_VERSION,
         "collections": collections
             .iter()
-            .map(|collection| json!({ "name": collection.name, "items": collection.items.iter().map(node_json).collect::<Vec<_>>() }))
+            .map(|collection| {
+                json!({
+                    "name": collection.name,
+                    "items": collection.items.iter().map(node_json).collect::<Vec<_>>(),
+                    "environments": environments_json(&collection.environments),
+                })
+            })
             .collect::<Vec<_>>(),
-        "environments": environments
-            .iter()
-            .map(|environment| json!({ "name": environment.name, "variables": environment.variables }))
-            .collect::<Vec<_>>(),
+        "environments": environments_json(environments),
     });
     serde_json::to_string_pretty(&file).unwrap_or_default()
 }

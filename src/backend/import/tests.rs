@@ -20,7 +20,7 @@ fn mars_round_trips_an_export() {
     let payload = parse_json_file(
         &json!({
             "mars": 1,
-            "collections": [{ "name": "A", "items": [{ "kind": "folder", "name": "F", "items": [{ "kind": "request", "name": "R", "request": { "method": "put", "url": "x" } }] }] }],
+            "collections": [{ "name": "A", "items": [{ "kind": "folder", "name": "F", "items": [{ "kind": "request", "name": "R", "request": { "method": "put", "url": "x" } }] }], "environments": [{ "name": "Staging", "variables": [{ "name": "host", "value": "s" }] }] }],
             "environments": [{ "name": "Local", "variables": [{ "name": "host", "value": "h" }] }]
         })
         .to_string(),
@@ -29,6 +29,7 @@ fn mars_round_trips_an_export() {
     assert_eq!(parse_json_file(&stringify_mars(&payload.collections, &payload.environments)).unwrap(), payload);
     assert_eq!(payload.collections[0].items[0].items[0].request.as_ref().unwrap().method, "PUT");
     assert_eq!(payload.environments[0].variables, vec![kv("host", "h")]);
+    assert_eq!(payload.collections[0].environments, vec![EnvironmentInput { name: "Staging".into(), variables: vec![kv("host", "s")] }]);
 }
 
 #[test]
@@ -75,7 +76,7 @@ fn postman_maps_folders_requests_auth_bodies_and_variables() {
     let login = items[2].request.as_ref().unwrap();
 
     assert_eq!(payload.collections[0].name, "Shop");
-    assert_eq!(payload.environments, vec![EnvironmentInput { name: "Shop variables".into(), variables: vec![kv("host", "https://shop.test")] }]);
+    assert_eq!(payload.collections[0].environments, vec![EnvironmentInput { name: "Shop variables".into(), variables: vec![kv("host", "https://shop.test")] }]);
     assert_eq!(create.url, "{{host}}/orders");
     assert_eq!(create.params, vec![kv("dry", "true")]);
     assert_eq!(create.headers, vec![kv("X-A", "1"), off("X-B", "2")]);
@@ -181,7 +182,7 @@ fn bruno_builds_the_tree_from_bru_files() {
     assert_eq!(form.body.form, vec![kv("k", "v")]);
     assert_eq!((form.auth.mode, form.auth.username.as_str(), form.auth.password.as_str()), (AuthMode::Basic, "u", "p"));
     assert_eq!(
-        payload.environments,
+        payload.collections[0].environments,
         vec![EnvironmentInput { name: "Local".into(), variables: vec![kv("host", "http://localhost:8081"), off("off", "1")] }]
     );
 }
@@ -220,7 +221,7 @@ fn bruno_builds_the_tree_from_opencollection_yml_files() {
             ..RequestData::default()
         }
     );
-    assert_eq!(payload.environments, vec![EnvironmentInput { name: "Local".into(), variables: vec![kv("localhost", "http://localhost:8081")] }]);
+    assert_eq!(payload.collections[0].environments, vec![EnvironmentInput { name: "Local".into(), variables: vec![kv("localhost", "http://localhost:8081")] }]);
 }
 
 #[test]
@@ -284,7 +285,7 @@ fn bruno_single_file_export_keeps_folders_order_and_environments() {
     let create = items[1].items[0].request.as_ref().unwrap();
     assert_eq!((create.method.as_str(), create.body.mode, create.auth.mode), ("POST", BodyMode::Json, AuthMode::Bearer));
     assert_eq!(
-        payload.environments,
+        payload.collections[0].environments,
         vec![EnvironmentInput { name: "Local".into(), variables: vec![kv("host", "http://localhost:3000"), kv("token", "")] }]
     );
 }

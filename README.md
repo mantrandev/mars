@@ -7,7 +7,7 @@ A small, fast API client. Your requests stay in one file on your computer. Works
 ## What you can do
 
 - Send HTTP requests with params, headers, bodies, file uploads and auth (bearer, basic, API key, OAuth2).
-- Use variables like `{{token}}` with environments.
+- Use variables like `{{token}}`. Each collection has its own environments, and global ones work everywhere.
 - Write scripts and tests in JavaScript.
 - Run a whole collection at once.
 - Import from Postman, Bruno, cURL or an OpenAPI file.

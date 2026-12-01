@@ -1,5 +1,5 @@
 use crate::theme::{MENU_WIDTH, MONO_FONT, Palette, ThemeName, shadow_lg, shadow_md};
-use crate::ui::app::{Dialog, MarsApp, Run, SearchHit, TabKey};
+use crate::ui::app::{Dialog, EnvScope, MarsApp, Run, SearchHit, TabKey};
 use crate::ui::shell::shortcut;
 use crate::ui::widgets::{Tone, button, dot, empty_note, icon, icon_button, kbd, method_chip, title};
 use gpui_kit::component::input::{Input, InputState, Textarea};
@@ -28,9 +28,16 @@ impl MarsApp {
             action("Edit environments…", "ui/layers.svg", Some(shortcut("E")), |this, window, cx| this.open_environments(window, cx)),
             action("Toggle DevTools", "ui/terminal.svg", Some(shortcut("J")), |this, _, cx| this.toggle_devtools(cx)),
         ];
+        let current_collection = self.current_collection_id();
         for environment in &self.environments {
             let id = environment.id;
-            actions.push(action(format!("Switch environment: {}", environment.name), "ui/layers.svg", None, move |this, _, cx| this.select_environment(Some(id), cx)));
+            match environment.collection_id {
+                None => actions.push(action(format!("Switch global environment: {}", environment.name), "ui/globe.svg", None, move |this, _, cx| this.select_environment(Some(id), cx))),
+                Some(collection_id) if Some(collection_id) == current_collection => {
+                    actions.push(action(format!("Switch environment: {}", environment.name), "ui/database.svg", None, move |this, _, cx| this.select_collection_environment(collection_id, Some(id), cx)))
+                }
+                Some(_) => {}
+            }
         }
         for collection in &self.collections {
             let id = collection.id;
@@ -108,6 +115,140 @@ impl MarsApp {
                             separator.into_iter().chain(std::iter::once(row))
                         })),
                 ),
+        )
+    }
+
+    fn scope_tabs(&self, p: &Palette, id: &'static str, scope: EnvScope, cx: &mut Context<Self>, pick: impl Fn(&mut MarsApp, EnvScope, &mut Window, &mut Context<MarsApp>) + 'static) -> Div {
+        let pick = Rc::new(pick);
+        let tab = |value: EnvScope, path: &'static str, label: &'static str| {
+            let selected = value == scope;
+            let pick = pick.clone();
+            div()
+                .id((id, value as usize))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .h(px(32.))
+                .px(px(4.))
+                .border_b_2()
+                .border_color(if selected { p.accent } else { p.overlay.opacity(0.) })
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if selected { p.text } else { p.text3 })
+                .cursor_pointer()
+                .child(icon(path, 13., if selected { p.text } else { p.text3 }))
+                .child(label)
+                .on_click(cx.listener(move |this, _, window, cx| pick(this, value, window, cx)))
+        };
+        div().flex().gap(px(16.)).child(tab(EnvScope::Collection, "ui/database.svg", "Collection")).child(tab(EnvScope::Global, "ui/globe.svg", "Global"))
+    }
+
+    pub fn render_env_picker(&mut self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let picker = self.env_picker.as_ref()?;
+        let (position, scope, search) = (picker.position, picker.scope, picker.search.clone());
+        let needle = search.read(cx).value().trim().to_lowercase();
+        let has_collection = self.current_collection_id().is_some();
+        let selected = match scope {
+            EnvScope::Collection => self.collection_environment().map(|environment| environment.id),
+            EnvScope::Global => self.global_environment().map(|environment| environment.id),
+        };
+        let environments: Vec<(i64, String)> = self
+            .scoped_environments(scope)
+            .into_iter()
+            .filter(|environment| needle.is_empty() || environment.name.to_lowercase().contains(&needle))
+            .map(|environment| (environment.id, environment.name))
+            .collect();
+        let hover = p.hover;
+        let row = |key: u64, label: String, active: bool, muted: bool| {
+            div()
+                .id(("env-pick", key))
+                .flex()
+                .items_center()
+                .h(px(30.))
+                .px(px(10.))
+                .rounded(px(6.))
+                .text_size(px(13.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .cursor_pointer()
+                .map(|this| if active { this.bg(p.active).text_color(p.accent_text).font_weight(FontWeight::MEDIUM) } else { this.text_color(if muted { p.text2 } else { p.text }).hover(move |style| style.bg(hover)) })
+                .child(label)
+        };
+        let list = if scope == EnvScope::Collection && !has_collection {
+            empty_note(p, "Open a request to pick its collection environment").into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .child(row(0, "No environment".into(), selected.is_none(), true).on_click(cx.listener(move |this, _, _, cx| this.pick_environment(scope, None, cx))))
+                .children(environments.into_iter().map(|(id, name)| row(id as u64, name, selected == Some(id), false).on_click(cx.listener(move |this, _, _, cx| this.pick_environment(scope, Some(id), cx)))))
+                .into_any_element()
+        };
+        Some(
+            div()
+                .id("env-picker-backdrop")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                    this.env_picker = None;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .id("env-picker")
+                        .absolute()
+                        .left(position.x)
+                        .top(position.y)
+                        .w(px(260.))
+                        .flex()
+                        .flex_col()
+                        .bg(p.overlay)
+                        .border_1()
+                        .border_color(p.border)
+                        .rounded(px(10.))
+                        .shadow(shadow_md(p))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(div().px(px(12.)).pt(px(6.)).child(self.scope_tabs(p, "env-picker-scope", scope, cx, |this, value, _, cx| this.set_picker_scope(value, cx))))
+                        .child(
+                            div()
+                                .m(px(8.))
+                                .h(px(32.))
+                                .px(px(9.))
+                                .flex()
+                                .items_center()
+                                .gap(px(7.))
+                                .rounded(px(7.))
+                                .border_1()
+                                .border_color(p.border)
+                                .text_size(px(13.))
+                                .child(icon("ui/search.svg", 13., p.text3))
+                                .child(Input::new(&search).appearance(false).h(px(30.))),
+                        )
+                        .child(div().id("env-picker-list").max_h(px(280.)).overflow_y_scroll().px(px(6.)).pb(px(6.)).child(list))
+                        .child(
+                            div()
+                                .id("env-picker-configure")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(7.))
+                                .h(px(38.))
+                                .border_t_1()
+                                .border_color(p.border_subtle)
+                                .text_size(px(13.))
+                                .text_color(p.text2)
+                                .cursor_pointer()
+                                .hover(move |style| style.bg(hover))
+                                .child(icon("ui/settings.svg", 13., p.text3))
+                                .child("Configure")
+                                .on_click(cx.listener(move |this, _, window, cx| this.open_environments_in(scope, window, cx))),
+                        ),
+                )
+                .into_any_element(),
         )
     }
 
@@ -211,7 +352,10 @@ impl MarsApp {
 
     fn render_environments(&mut self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let draft_id = self.env_draft_id;
-        let active_id = self.environment_id;
+        let scope = self.env_scope;
+        let editable = scope == EnvScope::Global || self.current_collection_id().is_some();
+        let active_ids: Vec<i64> = self.environment_id.into_iter().chain(self.collection_environments.values().copied()).collect();
+        let environments = self.scoped_environments(scope);
         let hover = p.hover;
         let row = |id: ElementId, selected: bool| {
             div().id(id).flex().items_center().gap(px(8.)).h(px(30.)).px(px(10.)).rounded(px(6.)).cursor_pointer().map(|this| if selected { this.bg(p.active).text_color(p.text) } else { this.text_color(p.text2).hover(move |style| style.bg(hover)) })
@@ -224,22 +368,24 @@ impl MarsApp {
             .flex_col()
             .gap(px(2.))
             .overflow_y_scroll()
-            .children(self.environments.iter().map(|environment| {
+            .child(div().mb(px(8.)).child(self.scope_tabs(p, "env-dialog-scope", scope, cx, |this, value, window, cx| this.set_env_scope(value, window, cx))))
+            .when(!editable, |this| this.child(empty_note(p, "Open a request first")))
+            .children(environments.iter().map(|environment| {
                 let picked = environment.clone();
                 let selected = Some(environment.id) == draft_id;
-                let is_active = Some(environment.id) == active_id;
+                let is_active = active_ids.contains(&environment.id);
                 row(("env", environment.id as u64).into(), selected)
                     .on_click(cx.listener(move |this, _, window, cx| this.load_env_draft(Some(picked.clone()), window, cx)))
                     .child(dot(if is_active { p.success } else { p.text_disabled }))
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.)).child(environment.name.clone()))
                     .when(is_active, |this| this.child(div().px(px(6.)).rounded(px(4.)).bg(p.soft(p.success)).text_size(px(11.)).text_color(p.success).child("Active")))
             }))
-            .child(
+            .when(editable, |this| this.child(
                 row("env-new".into(), draft_id.is_none())
                     .on_click(cx.listener(|this, _, window, cx| this.load_env_draft(None, window, cx)))
                     .child(icon("ui/plus.svg", 12., p.text3))
                     .child(div().text_size(px(13.)).child("New environment")),
-            );
+            ));
         let (enabled, total) = self.inputs.env_variables.read(cx).active_count(cx);
         let body = div()
             .flex()
@@ -258,7 +404,7 @@ impl MarsApp {
                     .child(div().text_size(px(12.)).text_color(p.text3).child(format!("{enabled} of {total} variables enabled"))),
             )
             .into_any_element();
-        let can_save = !self.inputs.env_name.read(cx).value().trim().is_empty();
+        let can_save = editable && !self.inputs.env_name.read(cx).value().trim().is_empty();
         let footer = div()
             .flex()
             .flex_1()
@@ -276,7 +422,7 @@ impl MarsApp {
             .text_color(p.text2)
             .child("Use a variable anywhere in a request as")
             .child(div().px(px(4.)).rounded(px(3.)).bg(p.var_bg).font_family(MONO_FONT).text_size(px(12.)).text_color(p.var_text).child("{{name}}"))
-            .child(". Values stay in this workspace.")
+            .child(". Collection values win over global ones.")
             .into_any_element();
         self.dialog_frame(p, "Environments", Some(subtitle), 760., body, footer, cx)
     }

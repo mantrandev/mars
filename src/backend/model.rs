@@ -342,6 +342,7 @@ impl TreeNode {
 pub struct CollectionTree {
     pub name: String,
     pub items: Vec<TreeNode>,
+    pub environments: Vec<EnvironmentInput>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -375,6 +376,7 @@ pub struct Item {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Environment {
     pub id: i64,
+    pub collection_id: Option<i64>,
     pub name: String,
     pub variables: Vec<KeyValue>,
 }

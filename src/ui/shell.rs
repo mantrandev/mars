@@ -32,7 +32,7 @@ impl MarsApp {
     fn render_titlebar(&mut self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let workspace_name = self.workspace().map(|workspace| workspace.name.clone()).unwrap_or_default();
         let initial = workspace_name.chars().next().map(|char| char.to_uppercase().to_string()).unwrap_or_else(|| "W".into());
-        let environment = self.environments.iter().find(|environment| Some(environment.id) == self.environment_id).map(|environment| environment.name.clone());
+        let environment = self.active_environment().map(|environment| environment.name.clone());
         let next_theme = self.theme.next();
         let hover = p.hover;
         div()
@@ -129,10 +129,10 @@ impl MarsApp {
                     .cursor_pointer()
                     .hover(move |style| style.bg(hover))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(dot(if environment.is_some() { p.success } else { p.text_disabled }))
+                    .child(icon("ui/database.svg", 13., if environment.is_some() { p.accent_text } else { p.text3 }))
                     .child(div().max_w(px(160.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(environment.unwrap_or_else(|| "No environment".into())))
                     .child(icon("ui/chevron-down.svg", 11., p.text3))
-                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| this.environment_menu(point(event.position().x - px(120.), px(TITLEBAR_HEIGHT - 4.)), window, cx))),
+                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| this.open_env_picker(point(event.position().x - px(120.), px(TITLEBAR_HEIGHT - 4.)), window, cx))),
             )
             .child(div().w(px(1.)).h(px(16.)).bg(p.border).mx(px(2.)))
             .child(self.titlebar_action(p, "import", "ui/download.svg", "Import", cx).on_click(cx.listener(|this, _, window, cx| this.open_import(window, cx))))
@@ -187,16 +187,6 @@ impl MarsApp {
                 entries.push(MenuEntry::new("Delete workspace…", |this, _, cx| this.delete_workspace(cx)).danger());
             }
         }
-        self.open_menu(position, entries, window, cx);
-    }
-
-    pub fn environment_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let mut entries = vec![MenuEntry::new("No environment", |this, _, cx| this.select_environment(None, cx)).active(self.environment_id.is_none())];
-        entries.extend(self.environments.iter().map(|environment| {
-            let id = environment.id;
-            MenuEntry::new(environment.name.clone(), move |this, _, cx| this.select_environment(Some(id), cx)).active(Some(id) == self.environment_id)
-        }));
-        entries.push(MenuEntry::new("Edit environments…", |this, window, cx| this.open_environments(window, cx)).separated());
         self.open_menu(position, entries, window, cx);
     }
 
@@ -768,6 +758,7 @@ impl Render for MarsApp {
         let devtools_handle = self.devtools.open.then(|| self.drag_handle(&p, "devtools-handle", Drag::DevTools, cx).into_any_element());
         let statusbar = self.render_statusbar(&p, cx);
         let menu = self.render_menu(&p, cx);
+        let env_picker = self.render_env_picker(&p, cx);
         let dialog = self.render_dialog(&p, cx);
         let dragging = self.drag;
         let main_panel = self.panel(&p).flex_1().child(content);
@@ -856,6 +847,7 @@ impl Render for MarsApp {
             )
             .child(statusbar)
             .children(menu)
+            .children(env_picker)
             .children(dialog)
     }
 }

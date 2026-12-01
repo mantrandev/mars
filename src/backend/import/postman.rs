@@ -128,7 +128,11 @@ pub fn parse_postman(file: &Value) -> Result<ImportPayload, String> {
     let name = name_or(file.pointer("/info/name"), "Postman Collection");
     let variables = pairs(file.get("variable"));
     Ok(ImportPayload {
-        environments: if variables.is_empty() { Vec::new() } else { vec![EnvironmentInput { name: format!("{name} variables"), variables }] },
-        collections: vec![CollectionTree { name, items: to_nodes(file.get("item")) }],
+        collections: vec![CollectionTree {
+            environments: if variables.is_empty() { Vec::new() } else { vec![EnvironmentInput { name: format!("{name} variables"), variables }] },
+            name,
+            items: to_nodes(file.get("item")),
+        }],
+        environments: Vec::new(),
     })
 }

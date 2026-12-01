@@ -34,6 +34,7 @@ CREATE INDEX IF NOT EXISTS items_by_collection ON items(collection_id);
 CREATE TABLE IF NOT EXISTS environments (
     id INTEGER PRIMARY KEY,
     workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    collection_id INTEGER REFERENCES collections(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     variables TEXT NOT NULL DEFAULT '[]'
 );
@@ -127,6 +128,10 @@ impl Db {
 
     fn init(conn: Connection) -> DbResult<Self> {
         conn.execute_batch(SCHEMA).map_err(fail)?;
+        let scoped: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('environments') WHERE name = 'collection_id'", [], |row| row.get(0)).map_err(fail)?;
+        if scoped == 0 {
+            conn.execute("ALTER TABLE environments ADD COLUMN collection_id INTEGER REFERENCES collections(id) ON DELETE CASCADE", []).map_err(fail)?;
+        }
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM workspaces", [], |row| row.get(0)).map_err(fail)?;
         if count == 0 {
             conn.execute("INSERT INTO workspaces (name) VALUES ('My Workspace')", []).map_err(fail)?;
@@ -249,17 +254,17 @@ impl Db {
     pub fn list_environments(&self, workspace_id: i64) -> DbResult<Vec<Environment>> {
         let mut statement = self
             .conn
-            .prepare("SELECT id, name, variables FROM environments WHERE workspace_id = ?1 ORDER BY id")
+            .prepare("SELECT id, collection_id, name, variables FROM environments WHERE workspace_id = ?1 ORDER BY id")
             .map_err(fail)?;
         let rows = statement
             .query_map([workspace_id], |row| {
-                Ok(Environment { id: row.get(0)?, name: row.get(1)?, variables: key_values(Some(&parse_json(row.get(2)?))) })
+                Ok(Environment { id: row.get(0)?, collection_id: row.get(1)?, name: row.get(2)?, variables: key_values(Some(&parse_json(row.get(3)?))) })
             })
             .map_err(fail)?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(fail)
     }
 
-    pub fn save_environment(&self, id: Option<i64>, workspace_id: i64, name: &str, variables: &[KeyValue]) -> DbResult<Environment> {
+    pub fn save_environment(&self, id: Option<i64>, workspace_id: i64, collection_id: Option<i64>, name: &str, variables: &[KeyValue]) -> DbResult<Environment> {
         let existing = match id {
             Some(id) => self
                 .conn
@@ -278,14 +283,14 @@ impl Db {
             None => {
                 self.conn
                     .execute(
-                        "INSERT INTO environments (workspace_id, name, variables) VALUES (?1, ?2, ?3)",
-                        params![workspace_id, name, variables_json(variables)],
+                        "INSERT INTO environments (workspace_id, collection_id, name, variables) VALUES (?1, ?2, ?3, ?4)",
+                        params![workspace_id, collection_id, name, variables_json(variables)],
                     )
                     .map_err(fail)?;
                 self.conn.last_insert_rowid()
             }
         };
-        Ok(Environment { id, name: name.into(), variables: variables.to_vec() })
+        Ok(Environment { id, collection_id, name: name.into(), variables: variables.to_vec() })
     }
 
     pub fn import(&mut self, workspace_id: i64, collections: &[CollectionTree], environments: &[EnvironmentInput]) -> DbResult<()> {
@@ -293,7 +298,15 @@ impl Db {
         for collection in collections {
             tx.execute("INSERT INTO collections (workspace_id, name) VALUES (?1, ?2)", params![workspace_id, collection.name])
                 .map_err(fail)?;
-            insert_nodes(&tx, tx.last_insert_rowid(), None, &collection.items).map_err(fail)?;
+            let collection_id = tx.last_insert_rowid();
+            insert_nodes(&tx, collection_id, None, &collection.items).map_err(fail)?;
+            for environment in &collection.environments {
+                tx.execute(
+                    "INSERT INTO environments (workspace_id, collection_id, name, variables) VALUES (?1, ?2, ?3, ?4)",
+                    params![workspace_id, collection_id, environment.name, variables_json(&environment.variables)],
+                )
+                .map_err(fail)?;
+            }
         }
         for environment in environments {
             tx.execute(
@@ -306,12 +319,18 @@ impl Db {
     }
 
     pub fn export(&self, workspace_id: i64, collection_id: Option<i64>) -> DbResult<Vec<CollectionTree>> {
+        let environments = self.list_environments(workspace_id)?;
         self.list_collections(workspace_id)?
             .into_iter()
             .filter(|collection| collection_id.is_none_or(|id| id == collection.id))
             .map(|collection| {
                 let items = self.items_where(&format!("SELECT {ITEM_COLUMNS} FROM items WHERE collection_id = ?1 ORDER BY seq, id"), collection.id)?;
-                Ok(CollectionTree { name: collection.name, items: build_nodes(None, &items) })
+                let scoped = environments
+                    .iter()
+                    .filter(|environment| environment.collection_id == Some(collection.id))
+                    .map(|environment| EnvironmentInput { name: environment.name.clone(), variables: environment.variables.clone() })
+                    .collect();
+                Ok(CollectionTree { name: collection.name, items: build_nodes(None, &items), environments: scoped })
             })
             .collect()
     }
@@ -410,6 +429,7 @@ mod tests {
                 TreeNode::request("List", request("GET", "{{host}}/users")),
                 TreeNode::folder("Admin", vec![TreeNode::request("Delete", request("DELETE", "{{host}}/users/1"))]),
             ],
+            environments: vec![EnvironmentInput { name: "Staging".into(), variables: vec![KeyValue::on("host", "https://staging.test")] }],
         }]
     }
 
@@ -427,7 +447,30 @@ mod tests {
         db.import(1, &sample(), &environments).unwrap();
 
         assert_eq!(db.export(1, None).unwrap(), sample());
-        assert_eq!(db.list_environments(1).unwrap()[0].variables, environments[0].variables);
+        let stored = db.list_environments(1).unwrap();
+        let global: Vec<_> = stored.iter().filter(|environment| environment.collection_id.is_none()).collect();
+        assert_eq!(global.len(), 1);
+        assert_eq!(global[0].variables, environments[0].variables);
+        assert_eq!(stored.iter().filter(|environment| environment.collection_id == Some(1)).count(), 1);
+    }
+
+    #[test]
+    fn deleting_a_collection_deletes_its_environments() {
+        let mut db = Db::memory().unwrap();
+        db.import(1, &sample(), &[]).unwrap();
+        db.delete(Entity::Collection, 1).unwrap();
+
+        assert!(db.list_environments(1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn adds_the_collection_column_to_an_old_database() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE environments (id INTEGER PRIMARY KEY, workspace_id INTEGER NOT NULL, name TEXT NOT NULL, variables TEXT NOT NULL DEFAULT '[]');").unwrap();
+        conn.execute("INSERT INTO environments (workspace_id, name) VALUES (1, 'Old')", []).unwrap();
+        let db = Db::init(conn).unwrap();
+
+        assert_eq!(db.list_environments(1).unwrap()[0].collection_id, None);
     }
 
     #[test]

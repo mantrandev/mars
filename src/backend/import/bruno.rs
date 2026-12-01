@@ -381,7 +381,7 @@ pub fn parse_bruno(files: &[TextFile], directory_name: &str) -> Result<ImportPay
         }
     }
 
-    Ok(ImportPayload { collections: vec![CollectionTree { name: collection_name, items: root.into_nodes() }], environments })
+    Ok(ImportPayload { collections: vec![CollectionTree { name: collection_name, items: root.into_nodes(), environments }], environments: Vec::new() })
 }
 
 fn open_collection_nodes(items: Option<&Value>) -> Vec<TreeNode> {
@@ -430,5 +430,5 @@ pub fn parse_open_collection(content: &str) -> Result<ImportPayload, String> {
                 .collect()
         })
         .unwrap_or_default();
-    Ok(ImportPayload { collections: vec![CollectionTree { name, items: open_collection_nodes(document.get("items")) }], environments })
+    Ok(ImportPayload { collections: vec![CollectionTree { name, items: open_collection_nodes(document.get("items")), environments }], environments: Vec::new() })
 }

@@ -95,6 +95,19 @@ pub struct Menu {
     pub entries: Vec<MenuEntry>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EnvScope {
+    Collection,
+    Global,
+}
+
+pub struct EnvPicker {
+    pub position: Point<Pixels>,
+    pub scope: EnvScope,
+    pub search: Entity<InputState>,
+    _subscription: Subscription,
+}
+
 pub enum Dialog {
     Prompt { title: SharedString, input: Entity<InputState>, submit: Submit, _subscription: Subscription },
     Confirm { message: SharedString, confirm: Attempt },
@@ -194,6 +207,9 @@ pub struct MarsApp {
     pub items: Vec<Item>,
     pub environments: Vec<Environment>,
     pub environment_id: Option<i64>,
+    pub collection_environments: HashMap<i64, i64>,
+    pub env_scope: EnvScope,
+    pub env_picker: Option<EnvPicker>,
     pub selected_id: Option<i64>,
     pub responses: HashMap<i64, ResponseState>,
     pub closed: HashSet<String>,
@@ -345,6 +361,9 @@ impl MarsApp {
             items: Vec::new(),
             environments: Vec::new(),
             environment_id: None,
+            collection_environments: HashMap::new(),
+            env_scope: EnvScope::Global,
+            env_picker: None,
             selected_id: None,
             responses: HashMap::new(),
             closed: HashSet::new(),
@@ -520,7 +539,12 @@ impl MarsApp {
         self.selected_id = None;
         self.reload(window, cx);
         let saved = self.db.setting(&format!("environment.{id}")).and_then(|value| value.parse::<i64>().ok());
-        self.environment_id = saved.filter(|saved| self.environments.iter().any(|environment| environment.id == *saved));
+        self.environment_id = saved.filter(|saved| self.environments.iter().any(|environment| environment.id == *saved && environment.collection_id.is_none()));
+        self.collection_environments = self
+            .collections
+            .iter()
+            .filter_map(|collection| self.db.setting(&format!("environment.c{}", collection.id)).and_then(|value| value.parse::<i64>().ok()).map(|id| (collection.id, id)))
+            .collect();
         self.load_mocks_and_specs(cx);
         self.open_tabs = self
             .db
@@ -566,6 +590,82 @@ impl MarsApp {
         if let Some(workspace_id) = self.workspace_id {
             let _ = self.db.set_setting(&format!("environment.{workspace_id}"), &id.map(|id| id.to_string()).unwrap_or_default());
         }
+        cx.notify();
+    }
+
+    pub fn select_collection_environment(&mut self, collection_id: i64, id: Option<i64>, cx: &mut Context<Self>) {
+        match id {
+            Some(id) => self.collection_environments.insert(collection_id, id),
+            None => self.collection_environments.remove(&collection_id),
+        };
+        let _ = self.db.set_setting(&format!("environment.c{collection_id}"), &id.map(|id| id.to_string()).unwrap_or_default());
+        cx.notify();
+    }
+
+    pub fn current_collection_id(&self) -> Option<i64> {
+        match self.active_tab {
+            Some(TabKey::Runner(id)) if id > 0 => Some(id),
+            Some(TabKey::Runner(id)) => self.items.iter().find(|item| item.id == -id).map(|item| item.collection_id),
+            _ => self.selected().map(|item| item.collection_id),
+        }
+    }
+
+    pub fn global_environment(&self) -> Option<&Environment> {
+        self.environments.iter().find(|environment| environment.collection_id.is_none() && Some(environment.id) == self.environment_id)
+    }
+
+    pub fn collection_environment(&self) -> Option<&Environment> {
+        let collection_id = self.current_collection_id()?;
+        let id = self.collection_environments.get(&collection_id)?;
+        self.environments.iter().find(|environment| environment.id == *id && environment.collection_id == Some(collection_id))
+    }
+
+    pub fn active_environment(&self) -> Option<&Environment> {
+        self.collection_environment().or(self.global_environment())
+    }
+
+    pub fn scoped_environments(&self, scope: EnvScope) -> Vec<Environment> {
+        let collection_id = match scope {
+            EnvScope::Collection => match self.current_collection_id() {
+                Some(id) => Some(id),
+                None => return Vec::new(),
+            },
+            EnvScope::Global => None,
+        };
+        self.environments.iter().filter(|environment| environment.collection_id == collection_id).cloned().collect()
+    }
+
+    pub fn open_env_picker(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search environments…"));
+        search.update(cx, |state, cx| state.focus(window, cx));
+        let subscription = cx.subscribe_in(&search, window, |_, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        let scope = if self.current_collection_id().is_some() { EnvScope::Collection } else { EnvScope::Global };
+        self.env_picker = Some(EnvPicker { position, scope, search, _subscription: subscription });
+        cx.notify();
+    }
+
+    pub fn set_picker_scope(&mut self, scope: EnvScope, cx: &mut Context<Self>) {
+        if let Some(picker) = &mut self.env_picker {
+            picker.scope = scope;
+        }
+        cx.notify();
+    }
+
+    pub fn pick_environment(&mut self, scope: EnvScope, id: Option<i64>, cx: &mut Context<Self>) {
+        match scope {
+            EnvScope::Global => self.select_environment(id, cx),
+            EnvScope::Collection => {
+                if let Some(collection_id) = self.current_collection_id() {
+                    self.select_collection_environment(collection_id, id, cx);
+                }
+            }
+        }
+        self.env_picker = None;
         cx.notify();
     }
 
@@ -825,10 +925,9 @@ impl MarsApp {
     }
 
     pub fn run_input(&self) -> crate::backend::run::RunInput {
-        let environment = self.environments.iter().find(|environment| Some(environment.id) == self.environment_id);
         crate::backend::run::RunInput {
-            environment: environment.map(|environment| environment.variables.clone()).unwrap_or_default(),
-            environment_name: environment.map(|environment| environment.name.clone()).unwrap_or_default(),
+            environment: self.environment_variables(),
+            environment_name: self.active_environment().map(|environment| environment.name.clone()).unwrap_or_default(),
             runtime: self.runtime_vars.clone(),
         }
     }
@@ -846,7 +945,7 @@ impl MarsApp {
         if output.environment_changes.is_empty() {
             return;
         }
-        let (Some(workspace_id), Some(environment_id)) = (self.workspace_id, self.environment_id) else {
+        let (Some(workspace_id), Some(environment_id)) = (self.workspace_id, self.active_environment().map(|environment| environment.id)) else {
             self.devtools.log(LogLevel::Error, "bru.setEnvVar was called but no environment is selected");
             return;
         };
@@ -862,8 +961,8 @@ impl MarsApp {
                 None => environment.variables.push(KeyValue::on(name.clone(), value.clone())),
             }
         }
-        let (name, variables) = (environment.name.clone(), environment.variables.clone());
-        let result = self.db.save_environment(Some(environment_id), workspace_id, &name, &variables);
+        let (collection_id, name, variables) = (environment.collection_id, environment.name.clone(), environment.variables.clone());
+        let result = self.db.save_environment(Some(environment_id), workspace_id, collection_id, &name, &variables);
         self.report(result);
         cx.notify();
     }
@@ -933,7 +1032,13 @@ impl MarsApp {
     }
 
     pub fn environment_variables(&self) -> Vec<KeyValue> {
-        self.environments.iter().find(|environment| Some(environment.id) == self.environment_id).map(|environment| environment.variables.clone()).unwrap_or_default()
+        let scoped = self.collection_environment().map(|environment| environment.variables.clone()).unwrap_or_default();
+        let mut variables: Vec<KeyValue> = self
+            .global_environment()
+            .map(|environment| environment.variables.iter().filter(|variable| !scoped.iter().any(|own| own.is_active() && own.name == variable.name)).cloned().collect())
+            .unwrap_or_default();
+        variables.extend(scoped);
+        variables
     }
 
     pub fn item_name(&self, id: i64) -> Option<(String, String)> {
@@ -1150,7 +1255,7 @@ impl MarsApp {
     }
 
     pub fn close_overlay(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.menu.take().is_some() || self.dialog.take().is_some() {
+        if self.menu.take().is_some() || self.env_picker.take().is_some() || self.dialog.take().is_some() {
             cx.notify();
             return true;
         }
@@ -1312,11 +1417,22 @@ impl MarsApp {
     }
 
     pub fn open_environments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let scope = if self.current_collection_id().is_some() { EnvScope::Collection } else { EnvScope::Global };
+        self.open_environments_in(scope, window, cx);
+    }
+
+    pub fn open_environments_in(&mut self, scope: EnvScope, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
-        let first = self.environments.first().cloned();
-        self.load_env_draft(first, window, cx);
+        self.env_picker = None;
+        self.set_env_scope(scope, window, cx);
         self.dialog = Some(Dialog::Environments);
         cx.notify();
+    }
+
+    pub fn set_env_scope(&mut self, scope: EnvScope, window: &mut Window, cx: &mut Context<Self>) {
+        self.env_scope = scope;
+        let first = self.scoped_environments(scope).into_iter().next();
+        self.load_env_draft(first, window, cx);
     }
 
     pub fn load_env_draft(&mut self, environment: Option<Environment>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1338,8 +1454,15 @@ impl MarsApp {
         if name.is_empty() {
             return;
         }
+        let collection_id = match self.env_scope {
+            EnvScope::Collection => match self.current_collection_id() {
+                Some(id) => Some(id),
+                None => return,
+            },
+            EnvScope::Global => None,
+        };
         let variables: Vec<KeyValue> = self.inputs.env_variables.read(cx).rows(cx).into_iter().filter(|variable| !variable.name.is_empty()).collect();
-        let result = self.db.save_environment(self.env_draft_id, workspace_id, &name, &variables).and_then(|saved| Ok((saved, self.db.list_environments(workspace_id)?)));
+        let result = self.db.save_environment(self.env_draft_id, workspace_id, collection_id, &name, &variables).and_then(|saved| Ok((saved, self.db.list_environments(workspace_id)?)));
         if let Some((saved, environments)) = self.report(result) {
             self.environments = environments;
             self.load_env_draft(Some(saved), window, cx);
@@ -1358,7 +1481,11 @@ impl MarsApp {
             if self.environment_id == Some(id) {
                 self.select_environment(None, cx);
             }
-            let first = self.environments.first().cloned();
+            let owners: Vec<i64> = self.collection_environments.iter().filter(|(_, selected)| **selected == id).map(|(collection_id, _)| *collection_id).collect();
+            for collection_id in owners {
+                self.select_collection_environment(collection_id, None, cx);
+            }
+            let first = self.scoped_environments(self.env_scope).into_iter().next();
             self.load_env_draft(first, window, cx);
         }
         cx.notify();
@@ -1445,7 +1572,7 @@ impl MarsApp {
         let environments: Vec<EnvironmentInput> = if collection.is_some() {
             Vec::new()
         } else {
-            self.environments.iter().map(|environment| EnvironmentInput { name: environment.name.clone(), variables: environment.variables.clone() }).collect()
+            self.environments.iter().filter(|environment| environment.collection_id.is_none()).map(|environment| EnvironmentInput { name: environment.name.clone(), variables: environment.variables.clone() }).collect()
         };
         let content = stringify_mars(&trees, &environments);
         let name = export_file_name(collection.as_ref().map(|collection| collection.name.as_str()).unwrap_or(&workspace.name));

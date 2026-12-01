@@ -249,7 +249,7 @@ impl ApiSpec {
             Some(server) => vec![EnvironmentInput { name: format!("{name} server"), variables: vec![KeyValue::on("baseUrl", server.trim_end_matches('/'))] }],
             None => Vec::new(),
         };
-        ImportPayload { collections: vec![CollectionTree { name, items }], environments }
+        ImportPayload { collections: vec![CollectionTree { name, items, environments }], environments: Vec::new() }
     }
 }
 
@@ -369,7 +369,7 @@ components:
         assert_eq!(get.params, vec![KeyValue::new("fields", "", false)]);
         let post = collection.items[0].items[1].request.as_ref().unwrap();
         assert_eq!(post.body.mode, BodyMode::Json);
-        assert_eq!(payload.environments[0].variables, vec![KeyValue::on("baseUrl", "https://pets.test/v1")]);
+        assert_eq!(payload.collections[0].environments[0].variables, vec![KeyValue::on("baseUrl", "https://pets.test/v1")]);
     }
 
     #[test]
