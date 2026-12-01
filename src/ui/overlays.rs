@@ -489,7 +489,7 @@ impl MarsApp {
         let hover = p.hover;
         let request_count = items.iter().filter(|item| matches!(item, PaletteItem::Request(_))).count();
         let mut rows: Vec<AnyElement> = Vec::new();
-        let heading = |text: String| div().px(px(12.)).pt(px(8.)).pb(px(4.)).text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(p.text3).child(text).into_any_element();
+        let heading = |text: String| div().flex_none().px(px(12.)).pt(px(8.)).pb(px(4.)).text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(p.text3).child(text).into_any_element();
         if request_count > 0 {
             rows.push(heading(format!("Requests · {request_count}")));
         }
@@ -501,6 +501,7 @@ impl MarsApp {
             let base = div()
                 .id(("palette", index))
                 .relative()
+                .flex_none()
                 .flex()
                 .items_center()
                 .gap(px(10.))
@@ -560,6 +561,7 @@ impl MarsApp {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
+                            .flex_none()
                             .flex()
                             .items_center()
                             .gap(px(10.))
@@ -572,9 +574,10 @@ impl MarsApp {
                             .child(div().px(px(6.)).h(px(20.)).flex().items_center().rounded(px(4.)).bg(p.hover).text_size(px(11.)).text_color(p.text2).child(workspace))
                             .child(kbd(p, "Esc")),
                     )
-                    .child(div().id("search-list").flex().flex_col().px(px(6.)).pb(px(6.)).overflow_y_scroll().when(items.is_empty(), |this| this.child(empty_note(p, "Nothing matches."))).children(rows))
+                    .child(div().id("search-list").flex_1().min_h_0().flex().flex_col().px(px(6.)).pb(px(6.)).overflow_y_scroll().when(items.is_empty(), |this| this.child(empty_note(p, "Nothing matches."))).children(rows))
                     .child(
                         div()
+                            .flex_none()
                             .flex()
                             .items_center()
                             .gap(px(14.))
