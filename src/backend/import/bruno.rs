@@ -1,4 +1,4 @@
-use crate::backend::model::{Auth, AuthMode, Body, BodyMode, CollectionTree, EnvironmentInput, ImportPayload, KeyValue, RequestData, TextFile, TreeNode, text};
+use crate::backend::model::{Auth, AuthMode, Body, BodyMode, CollectionTree, EnvironmentInput, Grant, ImportPayload, KeyValue, RequestData, Scripts, TextFile, TreeNode, text};
 use crate::backend::request::split_query;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -13,6 +13,7 @@ fn body_mode(value: &str) -> Option<BodyMode> {
         "text" => Some(BodyMode::Text),
         "xml" => Some(BodyMode::Xml),
         "formUrlEncoded" | "form-urlencoded" => Some(BodyMode::Form),
+        "multipartForm" | "multipart-form" => Some(BodyMode::Multipart),
         _ => None,
     }
 }
@@ -122,6 +123,8 @@ fn parse_bru_file(content: &str, fallback_name: &str) -> Parsed {
         body.text = serde_json::to_string_pretty(&json!({ "query": joined("body:graphql"), "variables": joined("body:graphql:vars") })).unwrap_or_default();
     } else if mode == BodyMode::Form {
         body.form = dictionary(blocks.get("body:form-urlencoded"));
+    } else if mode == BodyMode::Multipart {
+        body.multipart = dictionary(blocks.get("body:multipart-form"));
     } else if mode != BodyMode::None {
         body.text = blocks
             .get(&format!("body:{}", mode.key()))
@@ -136,15 +139,50 @@ fn parse_bru_file(content: &str, fallback_name: &str) -> Parsed {
             let basic = dictionary(blocks.get("auth:basic"));
             Auth { mode: AuthMode::Basic, username: lookup(&basic, "username"), password: lookup(&basic, "password"), ..Auth::default() }
         }
+        "apikey" => {
+            let key = dictionary(blocks.get("auth:apikey"));
+            Auth {
+                mode: AuthMode::ApiKey,
+                key_name: lookup(&key, "key"),
+                key_value: lookup(&key, "value"),
+                key_in_query: lookup(&key, "placement") == "queryparams",
+                ..Auth::default()
+            }
+        }
+        "oauth2" => {
+            let oauth = dictionary(blocks.get("auth:oauth2"));
+            Auth {
+                mode: AuthMode::OAuth2,
+                grant: if lookup(&oauth, "grant_type") == "password" { Grant::Password } else { Grant::ClientCredentials },
+                token_url: lookup(&oauth, "access_token_url"),
+                client_id: lookup(&oauth, "client_id"),
+                client_secret: lookup(&oauth, "client_secret"),
+                scope: lookup(&oauth, "scope"),
+                username: lookup(&oauth, "username"),
+                password: lookup(&oauth, "password"),
+                ..Auth::default()
+            }
+        }
         _ => Auth::default(),
     };
+    let scripts = Scripts { pre_request: joined("script:pre-request"), post_response: joined("script:post-response"), tests: joined("tests") };
 
     let listed = dictionary(blocks.get("params:query").or_else(|| blocks.get("query")));
     let (url, params) = with_params(&lookup(&definition, "url"), listed);
     Parsed {
         name,
         seq,
-        request: Some(RequestData { method: method_or_get(&method), url, params, headers: dictionary(blocks.get("headers")), body, auth }),
+        request: Some(RequestData {
+            method: method_or_get(&method),
+            url,
+            params,
+            headers: dictionary(blocks.get("headers")),
+            body,
+            auth,
+            scripts,
+            assertions: dictionary(blocks.get("assert")),
+            docs: joined("docs"),
+        }),
     }
 }
 
@@ -231,6 +269,7 @@ fn parse_http_document(document: &Value, fallback_name: &str) -> Parsed {
             headers: yaml_pairs(http.get("headers")),
             body,
             auth,
+            ..RequestData::default()
         }),
     }
 }

@@ -1,4 +1,4 @@
-use super::model::{HttpRequest, HttpResponse};
+use super::model::{HttpRequest, HttpResponse, Part};
 use std::time::{Duration, Instant};
 
 pub const USER_AGENT: &str = concat!("mars/", env!("CARGO_PKG_VERSION"));
@@ -14,7 +14,16 @@ pub fn send(client: &reqwest::blocking::Client, request: HttpRequest) -> Result<
     for (name, value) in &request.headers {
         builder = builder.header(name, value);
     }
-    if let Some(body) = request.body {
+    if !request.parts.is_empty() {
+        let mut form = reqwest::blocking::multipart::Form::new();
+        for part in request.parts {
+            form = match part {
+                Part::Text(name, value) => form.text(name, value),
+                Part::File(name, path) => form.file(name.clone(), &path).map_err(|error| format!("Cannot attach {path} as {name}: {error}"))?,
+            };
+        }
+        builder = builder.multipart(form);
+    } else if let Some(body) = request.body {
         builder = builder.body(body);
     }
 
@@ -78,6 +87,7 @@ mod tests {
                 headers: vec![("X-Token".into(), "abc".into())],
                 body: Some("{\"a\":1}".into()),
                 timeout_ms: 5000,
+                ..HttpRequest::default()
             },
         )
         .unwrap();
@@ -93,10 +103,34 @@ mod tests {
     }
 
     #[test]
+    fn sends_multipart_text_and_file_parts() {
+        let path = std::env::temp_dir().join(format!("mars-upload-{}.txt", std::process::id()));
+        std::fs::write(&path, "file body").unwrap();
+        let (url, server) = serve_once("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        send(
+            &client(),
+            HttpRequest {
+                method: "POST".into(),
+                url,
+                parts: vec![Part::Text("name".into(), "Ada".into()), Part::File("avatar".into(), path.display().to_string())],
+                timeout_ms: 5000,
+                ..HttpRequest::default()
+            },
+        )
+        .unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let received = server.join().unwrap();
+        assert!(received.contains("multipart/form-data; boundary="));
+        assert!(received.contains("name=\"name\"\r\n\r\nAda"));
+        assert!(received.contains("name=\"avatar\"; filename="));
+        assert!(received.contains("file body"));
+    }
+
+    #[test]
     fn reports_a_connection_failure_as_an_error() {
         let result = send(
             &client(),
-            HttpRequest { method: "GET".into(), url: "http://127.0.0.1:1/".into(), headers: vec![], body: None, timeout_ms: 2000 },
+            HttpRequest { method: "GET".into(), url: "http://127.0.0.1:1/".into(), timeout_ms: 2000, ..HttpRequest::default() },
         );
         assert!(result.is_err());
     }

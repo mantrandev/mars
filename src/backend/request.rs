@@ -1,4 +1,4 @@
-use super::model::{AuthMode, BodyMode, HttpRequest, KeyValue, RequestData};
+use super::model::{AuthMode, BodyMode, HttpRequest, KeyValue, Part, RequestData, file_path};
 use base64::Engine;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use std::collections::HashMap;
@@ -159,12 +159,35 @@ pub fn build_http_request(data: &RequestData, environment: &[KeyValue], timeout_
                 let encoded = base64::engine::general_purpose::STANDARD.encode(credentials.as_bytes());
                 headers.push(("Authorization".into(), format!("Basic {encoded}")));
             }
-            AuthMode::None => {}
+            AuthMode::ApiKey if !data.auth.key_in_query && !data.auth.key_name.trim().is_empty() => {
+                headers.push((resolve(&data.auth.key_name), resolve(&data.auth.key_value)));
+            }
+            AuthMode::ApiKey | AuthMode::OAuth2 | AuthMode::None => {}
         }
     }
+    if data.auth.mode == AuthMode::ApiKey && data.auth.key_in_query && !data.auth.key_name.trim().is_empty() {
+        url.push(if url.contains('?') { '&' } else { '?' });
+        url.push_str(&format!("{}={}", encode_component(&resolve(&data.auth.key_name)), encode_component(&resolve(&data.auth.key_value))));
+    }
 
+    let parts: Vec<Part> = if data.body.mode == BodyMode::Multipart {
+        data.body
+            .multipart
+            .iter()
+            .filter(|field| field.is_active())
+            .map(|field| {
+                let name = resolve(&field.name);
+                match file_path(&field.value) {
+                    Some(path) => Part::File(name, resolve(path)),
+                    None => Part::Text(name, resolve(&field.value)),
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let body = match data.body.mode {
-        BodyMode::None => None,
+        BodyMode::None | BodyMode::Multipart => None,
         BodyMode::Form => Some(encode_pairs(&data.body.form)),
         _ => Some(resolve(&data.body.text)),
     };
@@ -175,7 +198,7 @@ pub fn build_http_request(data: &RequestData, environment: &[KeyValue], timeout_
         headers.push(("Content-Type".into(), content_type.into()));
     }
 
-    HttpRequest { method: data.method.clone(), url, headers, body, timeout_ms }
+    HttpRequest { method: data.method.clone(), url, headers, body, parts, timeout_ms }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -243,11 +266,40 @@ mod tests {
     }
 
     #[test]
+    fn adds_api_keys_to_the_header_or_the_query() {
+        let mut data = RequestData {
+            url: "a.test/x".into(),
+            auth: Auth { mode: AuthMode::ApiKey, key_name: "X-Key".into(), key_value: "{{token}}".into(), ..Auth::default() },
+            ..RequestData::default()
+        };
+        assert_eq!(build_http_request(&data, &variables(), DEFAULT_TIMEOUT_MS).headers, pairs(&[("X-Key", "abc")]));
+        data.auth.key_in_query = true;
+        let request = build_http_request(&data, &variables(), DEFAULT_TIMEOUT_MS);
+        assert_eq!((request.url.as_str(), request.headers.len()), ("http://a.test/x?X-Key=abc", 0));
+    }
+
+    #[test]
+    fn turns_multipart_rows_into_text_and_file_parts() {
+        let data = RequestData {
+            url: "a.test".into(),
+            body: Body {
+                mode: BodyMode::Multipart,
+                multipart: vec![KeyValue::on("name", "{{token}}"), KeyValue::on("avatar", "@file(/tmp/a.png)"), KeyValue::new("skip", "x", false)],
+                ..Body::default()
+            },
+            ..RequestData::default()
+        };
+        let request = build_http_request(&data, &variables(), DEFAULT_TIMEOUT_MS);
+        assert_eq!(request.parts, vec![Part::Text("name".into(), "abc".into()), Part::File("avatar".into(), "/tmp/a.png".into())]);
+        assert_eq!((request.body, request.headers.len()), (None, 0));
+    }
+
+    #[test]
     fn lists_headers_mars_adds_on_top_of_the_typed_ones() {
         let data = RequestData {
             url: "a.test".into(),
             headers: vec![KeyValue::on("accept", "application/json")],
-            body: Body { mode: BodyMode::Json, text: "{}".into(), form: vec![] },
+            body: Body { mode: BodyMode::Json, text: "{}".into(), form: vec![], multipart: vec![] },
             auth: Auth { mode: AuthMode::Bearer, token: "t".into(), ..Auth::default() },
             ..RequestData::default()
         };
@@ -300,7 +352,7 @@ mod tests {
         let data = RequestData {
             method: "POST".into(),
             url: "a.test".into(),
-            body: Body { mode: BodyMode::Json, text: "{\"t\":\"{{token}}\"}".into(), form: vec![] },
+            body: Body { mode: BodyMode::Json, text: "{\"t\":\"{{token}}\"}".into(), form: vec![], multipart: vec![] },
             ..RequestData::default()
         };
         let request = build_http_request(&data, &variables(), DEFAULT_TIMEOUT_MS);
@@ -313,7 +365,7 @@ mod tests {
         let data = RequestData {
             url: "a.test".into(),
             headers: vec![KeyValue::on("content-type", "application/vnd.api+json")],
-            body: Body { mode: BodyMode::Json, text: "{}".into(), form: vec![] },
+            body: Body { mode: BodyMode::Json, text: "{}".into(), form: vec![], multipart: vec![] },
             ..RequestData::default()
         };
         assert_eq!(build_http_request(&data, &[], DEFAULT_TIMEOUT_MS).headers, pairs(&[("content-type", "application/vnd.api+json")]));
@@ -327,6 +379,7 @@ mod tests {
                 mode: BodyMode::Form,
                 text: String::new(),
                 form: vec![KeyValue::on("a", "1 2"), KeyValue::on("b", "x&y"), KeyValue::new("c", "z", false)],
+                multipart: vec![],
             },
             ..RequestData::default()
         };

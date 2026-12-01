@@ -79,10 +79,10 @@ fn postman_maps_folders_requests_auth_bodies_and_variables() {
     assert_eq!(create.url, "{{host}}/orders");
     assert_eq!(create.params, vec![kv("dry", "true")]);
     assert_eq!(create.headers, vec![kv("X-A", "1"), off("X-B", "2")]);
-    assert_eq!(create.body, Body { mode: BodyMode::Json, text: "{\"id\":1}".into(), form: vec![] });
+    assert_eq!(create.body, Body { mode: BodyMode::Json, text: "{\"id\":1}".into(), form: vec![], multipart: vec![] });
     assert_eq!((create.auth.mode, create.auth.token.as_str()), (AuthMode::Bearer, "tok"));
     assert_eq!((ping.method.as_str(), ping.url.as_str(), ping.params.clone()), ("GET", "https://shop.test/ping", vec![kv("x", "1")]));
-    assert_eq!(login.body, Body { mode: BodyMode::Form, text: String::new(), form: vec![kv("user", "a")] });
+    assert_eq!(login.body, Body { mode: BodyMode::Form, text: String::new(), form: vec![kv("user", "a")], multipart: vec![] });
     assert_eq!((login.auth.mode, login.auth.username.as_str(), login.auth.password.as_str()), (AuthMode::Basic, "u", "p"));
 }
 
@@ -105,8 +105,9 @@ fn curl_parses_a_json_post() {
             url: "https://a.test/users".into(),
             params: vec![kv("debug", "1")],
             headers: vec![kv("Content-Type", "application/json"), kv("X-Id", "7")],
-            body: Body { mode: BodyMode::Json, text: "{\"name\":\"a\"}".into(), form: vec![] },
-            auth: Auth { mode: AuthMode::Basic, token: String::new(), username: "me".into(), password: "se:cret".into() },
+            body: Body { mode: BodyMode::Json, text: "{\"name\":\"a\"}".into(), form: vec![], multipart: vec![] },
+            auth: Auth { mode: AuthMode::Basic, token: String::new(), username: "me".into(), password: "se:cret".into(), ..Auth::default() },
+            ..RequestData::default()
         }
     );
 }
@@ -115,7 +116,7 @@ fn curl_parses_a_json_post() {
 fn curl_defaults_to_post_with_a_form_body_when_data_has_no_content_type() {
     let request = parse_curl("curl https://a.test/login -d user=a -d pass=b%20c").unwrap().request.unwrap();
     assert_eq!(request.method, "POST");
-    assert_eq!(request.body, Body { mode: BodyMode::Form, text: String::new(), form: vec![kv("user", "a"), kv("pass", "b c")] });
+    assert_eq!(request.body, Body { mode: BodyMode::Form, text: String::new(), form: vec![kv("user", "a"), kv("pass", "b c")], multipart: vec![] });
 }
 
 #[test]
@@ -170,8 +171,10 @@ fn bruno_builds_the_tree_from_bru_files() {
             url: "{{host}}/api/echo/json".into(),
             params: vec![kv("trace", "1"), off("debug", "true")],
             headers: vec![kv("foo", "bar"), off("x-off", "a:b")],
-            body: Body { mode: BodyMode::Json, text: "{\n  \"hello\": {\n    \"to\": \"bruno\"\n  }\n}".into(), form: vec![] },
-            auth: Auth { mode: AuthMode::Bearer, token: "{{token}}".into(), username: String::new(), password: String::new() },
+            body: Body { mode: BodyMode::Json, text: "{\n  \"hello\": {\n    \"to\": \"bruno\"\n  }\n}".into(), form: vec![], multipart: vec![] },
+            auth: Auth { mode: AuthMode::Bearer, token: "{{token}}".into(), username: String::new(), password: String::new(), ..Auth::default() },
+            scripts: crate::backend::model::Scripts { tests: "test(\"x\", function() {\n});".into(), ..Default::default() },
+            ..RequestData::default()
         }
     );
     let form = folder.items[2].request.as_ref().unwrap();
@@ -212,8 +215,9 @@ fn bruno_builds_the_tree_from_opencollection_yml_files() {
             url: "{{base}}/api".into(),
             params: vec![kv("x", "1")],
             headers: vec![kv("Content-Type", "application/json"), off("X-Off", "off")],
-            body: Body { mode: BodyMode::Json, text: "{\"hello\":\"world\"}".into(), form: vec![] },
-            auth: Auth { mode: AuthMode::Basic, token: String::new(), username: "bruno".into(), password: "della".into() },
+            body: Body { mode: BodyMode::Json, text: "{\"hello\":\"world\"}".into(), form: vec![], multipart: vec![] },
+            auth: Auth { mode: AuthMode::Basic, token: String::new(), username: "bruno".into(), password: "della".into(), ..Auth::default() },
+            ..RequestData::default()
         }
     );
     assert_eq!(payload.environments, vec![EnvironmentInput { name: "Local".into(), variables: vec![kv("localhost", "http://localhost:8081")] }]);

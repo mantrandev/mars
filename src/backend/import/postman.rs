@@ -92,6 +92,7 @@ fn to_request(request: Option<&Value>) -> RequestData {
         headers: pairs(source.get("header")),
         body,
         auth,
+        ..RequestData::default()
     }
 }
 

@@ -31,10 +31,11 @@ pub enum BodyMode {
     Text,
     Xml,
     Form,
+    Multipart,
 }
 
 impl BodyMode {
-    pub const ALL: [BodyMode; 5] = [BodyMode::None, BodyMode::Json, BodyMode::Text, BodyMode::Xml, BodyMode::Form];
+    pub const ALL: [BodyMode; 6] = [BodyMode::None, BodyMode::Json, BodyMode::Text, BodyMode::Xml, BodyMode::Form, BodyMode::Multipart];
 
     pub fn parse(value: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|mode| mode.key() == value)
@@ -47,6 +48,7 @@ impl BodyMode {
             BodyMode::Text => "text",
             BodyMode::Xml => "xml",
             BodyMode::Form => "form",
+            BodyMode::Multipart => "multipart",
         }
     }
 
@@ -57,6 +59,7 @@ impl BodyMode {
             BodyMode::Text => "Text",
             BodyMode::Xml => "XML",
             BodyMode::Form => "Form URL encoded",
+            BodyMode::Multipart => "Multipart form",
         }
     }
 
@@ -67,6 +70,7 @@ impl BodyMode {
             BodyMode::Text => Some("text/plain"),
             BodyMode::Xml => Some("application/xml"),
             BodyMode::Form => Some("application/x-www-form-urlencoded"),
+            BodyMode::Multipart => None,
         }
     }
 }
@@ -78,10 +82,14 @@ pub enum AuthMode {
     None,
     Bearer,
     Basic,
+    #[serde(rename = "apikey")]
+    ApiKey,
+    #[serde(rename = "oauth2")]
+    OAuth2,
 }
 
 impl AuthMode {
-    pub const ALL: [AuthMode; 3] = [AuthMode::None, AuthMode::Bearer, AuthMode::Basic];
+    pub const ALL: [AuthMode; 5] = [AuthMode::None, AuthMode::Bearer, AuthMode::Basic, AuthMode::ApiKey, AuthMode::OAuth2];
 
     pub fn parse(value: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|mode| mode.key() == value)
@@ -92,6 +100,8 @@ impl AuthMode {
             AuthMode::None => "none",
             AuthMode::Bearer => "bearer",
             AuthMode::Basic => "basic",
+            AuthMode::ApiKey => "apikey",
+            AuthMode::OAuth2 => "oauth2",
         }
     }
 
@@ -100,6 +110,8 @@ impl AuthMode {
             AuthMode::None => "No auth",
             AuthMode::Bearer => "Bearer token",
             AuthMode::Basic => "Basic auth",
+            AuthMode::ApiKey => "API key",
+            AuthMode::OAuth2 => "OAuth 2.0",
         }
     }
 }
@@ -109,6 +121,58 @@ pub struct Body {
     pub mode: BodyMode,
     pub text: String,
     pub form: Vec<KeyValue>,
+    #[serde(default)]
+    pub multipart: Vec<KeyValue>,
+}
+
+pub const FILE_PREFIX: &str = "@file(";
+
+pub fn file_value(path: &str) -> String {
+    format!("{FILE_PREFIX}{path})")
+}
+
+pub fn file_path(value: &str) -> Option<&str> {
+    value.strip_prefix(FILE_PREFIX).and_then(|rest| rest.strip_suffix(')'))
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Grant {
+    #[default]
+    ClientCredentials,
+    Password,
+}
+
+impl Grant {
+    pub const ALL: [Grant; 2] = [Grant::ClientCredentials, Grant::Password];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Grant::ClientCredentials => "Client credentials",
+            Grant::Password => "Password",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Grant::ClientCredentials => "client_credentials",
+            Grant::Password => "password",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|grant| grant.key() == value)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Scripts {
+    #[serde(default)]
+    pub pre_request: String,
+    #[serde(default)]
+    pub post_response: String,
+    #[serde(default)]
+    pub tests: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +181,22 @@ pub struct Auth {
     pub token: String,
     pub username: String,
     pub password: String,
+    #[serde(default)]
+    pub key_name: String,
+    #[serde(default)]
+    pub key_value: String,
+    #[serde(default)]
+    pub key_in_query: bool,
+    #[serde(default)]
+    pub grant: Grant,
+    #[serde(default)]
+    pub token_url: String,
+    #[serde(default)]
+    pub client_id: String,
+    #[serde(default)]
+    pub client_secret: String,
+    #[serde(default)]
+    pub scope: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +207,12 @@ pub struct RequestData {
     pub headers: Vec<KeyValue>,
     pub body: Body,
     pub auth: Auth,
+    #[serde(default)]
+    pub scripts: Scripts,
+    #[serde(default)]
+    pub assertions: Vec<KeyValue>,
+    #[serde(default)]
+    pub docs: String,
 }
 
 impl Default for RequestData {
@@ -138,6 +224,9 @@ impl Default for RequestData {
             headers: Vec::new(),
             body: Body::default(),
             auth: Auth::default(),
+            scripts: Scripts::default(),
+            assertions: Vec::new(),
+            docs: String::new(),
         }
     }
 }
@@ -185,13 +274,29 @@ impl RequestData {
                 mode: body.get("mode").and_then(Value::as_str).and_then(BodyMode::parse).unwrap_or_default(),
                 text: text(body.get("text")),
                 form: key_values(body.get("form")),
+                multipart: key_values(body.get("multipart")),
             },
             auth: Auth {
                 mode: auth.get("mode").and_then(Value::as_str).and_then(AuthMode::parse).unwrap_or_default(),
                 token: text(auth.get("token")),
                 username: text(auth.get("username")),
                 password: text(auth.get("password")),
+                key_name: text(auth.get("key_name")),
+                key_value: text(auth.get("key_value")),
+                key_in_query: auth.get("key_in_query").and_then(Value::as_bool).unwrap_or(false),
+                grant: auth.get("grant").and_then(Value::as_str).and_then(Grant::parse).unwrap_or_default(),
+                token_url: text(auth.get("token_url")),
+                client_id: text(auth.get("client_id")),
+                client_secret: text(auth.get("client_secret")),
+                scope: text(auth.get("scope")),
             },
+            scripts: Scripts {
+                pre_request: text(input.pointer("/scripts/pre_request")),
+                post_response: text(input.pointer("/scripts/post_response")),
+                tests: text(input.pointer("/scripts/tests")),
+            },
+            assertions: key_values(input.get("assertions")),
+            docs: text(input.get("docs")),
         }
     }
 
@@ -274,13 +379,20 @@ pub struct Environment {
     pub variables: Vec<KeyValue>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HttpRequest {
     pub method: String,
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
+    pub parts: Vec<Part>,
     pub timeout_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Part {
+    Text(String, String),
+    File(String, String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -311,7 +423,7 @@ mod tests {
 
     #[test]
     fn drops_unknown_body_and_auth_modes() {
-        let request = RequestData::normalize(&json!({ "method": "post", "body": { "mode": "multipart" }, "auth": { "mode": "oauth2" } }));
+        let request = RequestData::normalize(&json!({ "method": "post", "body": { "mode": "graphql" }, "auth": { "mode": "digest" } }));
         assert_eq!((request.method.as_str(), request.body.mode, request.auth.mode), ("POST", BodyMode::None, AuthMode::None));
     }
 
@@ -322,8 +434,9 @@ mod tests {
             url: "{{host}}/a".into(),
             params: vec![KeyValue::new("q", "1", false)],
             headers: vec![KeyValue::on("X", "y")],
-            body: Body { mode: BodyMode::Form, text: String::new(), form: vec![KeyValue::on("a", "b")] },
-            auth: Auth { mode: AuthMode::Basic, token: String::new(), username: "u".into(), password: "p".into() },
+            body: Body { mode: BodyMode::Form, text: String::new(), form: vec![KeyValue::on("a", "b")], multipart: vec![] },
+            auth: Auth { mode: AuthMode::Basic, token: String::new(), username: "u".into(), password: "p".into(), ..Auth::default() },
+            ..RequestData::default()
         };
         assert_eq!(RequestData::normalize(&request.to_value()), request);
     }

@@ -137,13 +137,13 @@ pub fn parse_curl(command: &str) -> Result<TreeNode, String> {
     } else if !data.is_empty() {
         let looks_json = serde_json::from_str::<serde_json::Value>(&payload).is_ok();
         if json_flag || content_type.contains("json") || (content_type.is_empty() && looks_json) {
-            body = Body { mode: BodyMode::Json, text: payload, form: vec![] };
+            body = Body { mode: BodyMode::Json, text: payload, form: vec![], multipart: vec![] };
         } else if content_type.contains("xml") {
-            body = Body { mode: BodyMode::Xml, text: payload, form: vec![] };
+            body = Body { mode: BodyMode::Xml, text: payload, form: vec![], multipart: vec![] };
         } else if content_type.is_empty() || content_type.contains("x-www-form-urlencoded") {
-            body = Body { mode: BodyMode::Form, text: String::new(), form: split_query(&format!("?{payload}")).1 };
+            body = Body { mode: BodyMode::Form, text: String::new(), form: split_query(&format!("?{payload}")).1, multipart: vec![] };
         } else {
-            body = Body { mode: BodyMode::Text, text: payload, form: vec![] };
+            body = Body { mode: BodyMode::Text, text: payload, form: vec![], multipart: vec![] };
         }
     }
 
@@ -156,5 +156,5 @@ pub fn parse_curl(command: &str) -> Result<TreeNode, String> {
     };
     let path = strip_origin(&base_url);
     let path = if path.is_empty() { "/".to_string() } else { path };
-    Ok(TreeNode::request(format!("{method} {path}"), RequestData { method, url: base_url, params, headers, body, auth }))
+    Ok(TreeNode::request(format!("{method} {path}"), RequestData { method, url: base_url, params, headers, body, auth, ..RequestData::default() }))
 }

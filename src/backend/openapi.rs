@@ -276,7 +276,7 @@ impl Endpoint {
         }
         path.push_str(rest);
         let body = match &self.body_example {
-            Some(example) => Body { mode: BodyMode::Json, text: example.clone(), form: vec![] },
+            Some(example) => Body { mode: BodyMode::Json, text: example.clone(), form: vec![], multipart: vec![] },
             None => Body::default(),
         };
         RequestData {
