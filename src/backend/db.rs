@@ -1,3 +1,4 @@
+use super::mock::MockConfig;
 use super::model::{CollectionTree, Environment, EnvironmentInput, Item, ItemKind, KeyValue, Named, RequestData, TreeNode, key_values};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -36,6 +37,18 @@ CREATE TABLE IF NOT EXISTS environments (
     name TEXT NOT NULL,
     variables TEXT NOT NULL DEFAULT '[]'
 );
+CREATE TABLE IF NOT EXISTS mock_servers (
+    id INTEGER PRIMARY KEY,
+    workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    config TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS api_specs (
+    id INTEGER PRIMARY KEY,
+    workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    path TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -50,6 +63,8 @@ pub enum Entity {
     Collection,
     Item,
     Environment,
+    MockServer,
+    ApiSpec,
 }
 
 impl Entity {
@@ -59,8 +74,24 @@ impl Entity {
             Entity::Collection => "collections",
             Entity::Item => "items",
             Entity::Environment => "environments",
+            Entity::MockServer => "mock_servers",
+            Entity::ApiSpec => "api_specs",
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MockServerRow {
+    pub id: i64,
+    pub name: String,
+    pub config: MockConfig,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpecRow {
+    pub id: i64,
+    pub name: String,
+    pub path: String,
 }
 
 pub struct Db {
@@ -285,6 +316,42 @@ impl Db {
             .collect()
     }
 
+    pub fn list_mock_servers(&self, workspace_id: i64) -> DbResult<Vec<MockServerRow>> {
+        let mut statement = self.conn.prepare("SELECT id, name, config FROM mock_servers WHERE workspace_id = ?1 ORDER BY id").map_err(fail)?;
+        let rows = statement
+            .query_map([workspace_id], |row| {
+                let config: String = row.get(2)?;
+                Ok(MockServerRow { id: row.get(0)?, name: row.get(1)?, config: serde_json::from_str(&config).unwrap_or_default() })
+            })
+            .map_err(fail)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(fail)
+    }
+
+    pub fn create_mock_server(&self, workspace_id: i64, name: &str, config: &MockConfig) -> DbResult<MockServerRow> {
+        let json = serde_json::to_string(config).map_err(fail)?;
+        self.conn
+            .execute("INSERT INTO mock_servers (workspace_id, name, config) VALUES (?1, ?2, ?3)", params![workspace_id, name, json])
+            .map_err(fail)?;
+        Ok(MockServerRow { id: self.conn.last_insert_rowid(), name: name.into(), config: config.clone() })
+    }
+
+    pub fn save_mock_config(&self, id: i64, config: &MockConfig) -> DbResult<()> {
+        let json = serde_json::to_string(config).map_err(fail)?;
+        self.conn.execute("UPDATE mock_servers SET config = ?2 WHERE id = ?1", params![id, json]).map_err(fail)?;
+        Ok(())
+    }
+
+    pub fn list_specs(&self, workspace_id: i64) -> DbResult<Vec<SpecRow>> {
+        let mut statement = self.conn.prepare("SELECT id, name, path FROM api_specs WHERE workspace_id = ?1 ORDER BY id").map_err(fail)?;
+        let rows = statement.query_map([workspace_id], |row| Ok(SpecRow { id: row.get(0)?, name: row.get(1)?, path: row.get(2)? })).map_err(fail)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(fail)
+    }
+
+    pub fn add_spec(&self, workspace_id: i64, name: &str, path: &str) -> DbResult<SpecRow> {
+        self.conn.execute("INSERT INTO api_specs (workspace_id, name, path) VALUES (?1, ?2, ?3)", params![workspace_id, name, path]).map_err(fail)?;
+        Ok(SpecRow { id: self.conn.last_insert_rowid(), name: name.into(), path: path.into() })
+    }
+
     pub fn setting(&self, key: &str) -> Option<String> {
         self.conn
             .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| row.get(0))
@@ -388,6 +455,31 @@ mod tests {
     fn refuses_to_delete_the_last_workspace() {
         let db = Db::memory().unwrap();
         assert!(db.delete(Entity::Workspace, 1).is_err());
+    }
+
+    #[test]
+    fn stores_mock_servers_per_workspace() {
+        let db = Db::memory().unwrap();
+        let mut config = MockConfig::default();
+        config.add_route("GET", "/ping");
+        let created = db.create_mock_server(1, "Local mock", &config).unwrap();
+        config.port = 5000;
+        db.save_mock_config(created.id, &config).unwrap();
+        db.rename(Entity::MockServer, created.id, "Renamed").unwrap();
+
+        let rows = db.list_mock_servers(1).unwrap();
+        assert_eq!((rows[0].name.as_str(), rows[0].config.port, rows[0].config.routes.len()), ("Renamed", 5000, 1));
+        db.delete(Entity::MockServer, created.id).unwrap();
+        assert!(db.list_mock_servers(1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn stores_api_spec_paths() {
+        let db = Db::memory().unwrap();
+        let spec = db.add_spec(1, "pets.yaml", "/tmp/pets.yaml").unwrap();
+        assert_eq!(db.list_specs(1).unwrap(), vec![spec.clone()]);
+        db.delete(Entity::ApiSpec, spec.id).unwrap();
+        assert!(db.list_specs(1).unwrap().is_empty());
     }
 
     #[test]
