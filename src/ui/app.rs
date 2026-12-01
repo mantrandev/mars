@@ -304,7 +304,7 @@ impl MarsApp {
             env_draft_id: None,
             inputs,
             focus: cx.focus_handle(),
-            theme: ThemeName::Orbit,
+            theme: ThemeName::Ghostty,
             sidebar_width: SIDEBAR_WIDTH,
             split: 0.5,
             drag: None,
@@ -327,7 +327,7 @@ impl MarsApp {
     }
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.theme = self.db.setting("theme").and_then(|value| ThemeName::parse(&value)).unwrap_or(ThemeName::Orbit);
+        self.theme = self.db.setting("theme").and_then(|value| ThemeName::parse(&value)).unwrap_or(ThemeName::Ghostty);
         crate::theme::apply(self.theme, cx);
         if let Some(width) = self.db.setting("sidebar_width").and_then(|value| value.parse::<f32>().ok()) {
             self.sidebar_width = width.clamp(SIDEBAR_MIN, SIDEBAR_MAX);

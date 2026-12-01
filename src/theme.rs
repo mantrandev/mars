@@ -24,17 +24,19 @@ pub const MENU_WIDTH: f32 = 220.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThemeName {
-    Orbit,
+    Ghostty,
+    Normal,
     Galaxy,
     Daylight,
 }
 
 impl ThemeName {
-    pub const ALL: [ThemeName; 3] = [ThemeName::Orbit, ThemeName::Galaxy, ThemeName::Daylight];
+    pub const ALL: [ThemeName; 4] = [ThemeName::Ghostty, ThemeName::Normal, ThemeName::Galaxy, ThemeName::Daylight];
 
     pub fn key(self) -> &'static str {
         match self {
-            ThemeName::Orbit => "orbit",
+            ThemeName::Ghostty => "ghostty",
+            ThemeName::Normal => "normal",
             ThemeName::Galaxy => "galaxy",
             ThemeName::Daylight => "daylight",
         }
@@ -42,7 +44,8 @@ impl ThemeName {
 
     pub fn label(self) -> &'static str {
         match self {
-            ThemeName::Orbit => "Orbit",
+            ThemeName::Ghostty => "Ghostty",
+            ThemeName::Normal => "Normal",
             ThemeName::Galaxy => "Galaxy",
             ThemeName::Daylight => "Daylight",
         }
@@ -54,9 +57,10 @@ impl ThemeName {
 
     pub fn next(self) -> Self {
         match self {
-            ThemeName::Orbit => ThemeName::Galaxy,
+            ThemeName::Ghostty => ThemeName::Normal,
+            ThemeName::Normal => ThemeName::Galaxy,
             ThemeName::Galaxy => ThemeName::Daylight,
-            ThemeName::Daylight => ThemeName::Orbit,
+            ThemeName::Daylight => ThemeName::Ghostty,
         }
     }
 }
@@ -127,38 +131,38 @@ fn alpha(value: u32, opacity: f32) -> Hsla {
 }
 
 impl Palette {
-    pub fn orbit() -> Self {
+    pub fn ghostty() -> Self {
         Self {
-            name: ThemeName::Orbit,
+            name: ThemeName::Ghostty,
             dark: true,
-            window: solid(0x09090C),
-            panel: solid(0x101015),
-            inset: solid(0x0B0B0F),
-            elevated: solid(0x17171D),
-            elevated_hover: solid(0x1E1E26),
-            overlay: solid(0x1A1A21),
+            window: solid(0x22252C),
+            panel: solid(0x292C33),
+            inset: solid(0x25282F),
+            elevated: solid(0x30333C),
+            elevated_hover: solid(0x393C47),
+            overlay: solid(0x30333C),
             hover: alpha(0xFFFFFF, 0.05),
             active: alpha(0xFFFFFF, 0.09),
-            selected: alpha(0xFF6B3D, 0.12),
-            scrim: alpha(0x030306, 0.64),
+            selected: solid(0x393C47),
+            scrim: alpha(0x15171B, 0.6),
             line_current: alpha(0xFFFFFF, 0.035),
-            glow: alpha(0xFF6B3D, 0.07),
-            border_subtle: alpha(0xFFFFFF, 0.06),
-            border: alpha(0xFFFFFF, 0.10),
-            border_strong: alpha(0xFFFFFF, 0.17),
-            text: solid(0xEEEEF2),
-            text2: solid(0xA5A5B2),
-            text3: solid(0x70707D),
-            text_disabled: solid(0x4A4A56),
-            on_accent: solid(0x1A0A04),
-            accent: solid(0xFF6B3D),
-            accent_text: solid(0xFF8A62),
-            accent_soft: alpha(0xFF6B3D, 0.14),
-            grad_from: solid(0xFF8552),
-            grad_to: solid(0xF2572A),
-            accent_glow: alpha(0xFF6B3D, 0.38),
-            focus: alpha(0xFF6B3D, 0.45),
-            selection: alpha(0xFF6B3D, 0.30),
+            glow: alpha(0x6FA8F0, 0.05),
+            border_subtle: alpha(0xFFFFFF, 0.05),
+            border: solid(0x363A46),
+            border_strong: solid(0x4B4F5D),
+            text: solid(0xFAFAFA),
+            text2: solid(0xC9CCD7),
+            text3: solid(0x8A8D96),
+            text_disabled: solid(0x595C61),
+            on_accent: solid(0x0F1A2A),
+            accent: solid(0x6FA8F0),
+            accent_text: solid(0x8DBBF5),
+            accent_soft: alpha(0x6FA8F0, 0.14),
+            grad_from: solid(0x7FB3F3),
+            grad_to: solid(0x5F9AE8),
+            accent_glow: alpha(0x6FA8F0, 0.30),
+            focus: alpha(0x6FA8F0, 0.45),
+            selection: alpha(0x6FA8F0, 0.28),
             var_text: solid(0xA99BFF),
             var_bg: alpha(0xA99BFF, 0.14),
             var_missing_text: solid(0xFF6369),
@@ -181,6 +185,64 @@ impl Palette {
             danger: solid(0xFF6369),
             info: solid(0x5AA9FF),
             danger_solid: solid(0xE5484D),
+            shadow: alpha(0x000000, 0.5),
+        }
+    }
+
+    pub fn normal() -> Self {
+        Self {
+            name: ThemeName::Normal,
+            dark: true,
+            window: solid(0x1C1C1B),
+            panel: solid(0x212120),
+            inset: solid(0x1A1A19),
+            elevated: solid(0x2A2A28),
+            elevated_hover: solid(0x323230),
+            overlay: solid(0x242423),
+            hover: alpha(0xFFFFFF, 0.05),
+            active: alpha(0xFFFFFF, 0.09),
+            selected: alpha(0xFFFFFF, 0.07),
+            scrim: alpha(0x080808, 0.66),
+            line_current: alpha(0xFFFFFF, 0.035),
+            glow: alpha(0xCDAE8A, 0.05),
+            border_subtle: alpha(0xFFFFFF, 0.05),
+            border: solid(0x30302E),
+            border_strong: solid(0x42423F),
+            text: solid(0xE4E2DD),
+            text2: solid(0xABA9A3),
+            text3: solid(0x94928C),
+            text_disabled: solid(0x5E5D59),
+            on_accent: solid(0x1C1C1B),
+            accent: solid(0xE4E2DD),
+            accent_text: solid(0xF2F0EB),
+            accent_soft: alpha(0xE4E2DD, 0.10),
+            grad_from: solid(0xF2F0EB),
+            grad_to: solid(0xD6D4CF),
+            accent_glow: alpha(0xE4E2DD, 0.14),
+            focus: alpha(0xE4E2DD, 0.35),
+            selection: alpha(0xD7A978, 0.28),
+            var_text: solid(0xD7A978),
+            var_bg: alpha(0xD7A978, 0.14),
+            var_missing_text: solid(0xE39A9A),
+            var_missing_bg: alpha(0xE39A9A, 0.12),
+            get: solid(0x8FBF8F),
+            post: solid(0xB7A6D9),
+            put: solid(0xD9B777),
+            patch: solid(0x8FB4CC),
+            delete: solid(0xD99292),
+            head: solid(0x8FC4BC),
+            options: solid(0xD3A0BF),
+            json_key: solid(0xD7A978),
+            json_string: solid(0xA9C7A0),
+            json_number: solid(0xD9B777),
+            json_boolean: solid(0x9DB7D6),
+            json_null: solid(0xD99292),
+            json_punctuation: solid(0x94928C),
+            success: solid(0x8FBF8F),
+            warning: solid(0xD9B777),
+            danger: solid(0xE39A9A),
+            info: solid(0x8FB4CC),
+            danger_solid: solid(0xC96F6F),
             shadow: alpha(0x000000, 0.5),
         }
     }
@@ -224,7 +286,7 @@ impl Palette {
             json_boolean: solid(0x7DD3FC),
             json_null: solid(0xFF8FA0),
             json_punctuation: solid(0x737A9C),
-            ..Self::orbit()
+            ..Self::ghostty()
         }
     }
 
@@ -288,7 +350,8 @@ impl Palette {
 
     pub fn of(name: ThemeName) -> Self {
         match name {
-            ThemeName::Orbit => Self::orbit(),
+            ThemeName::Ghostty => Self::ghostty(),
+            ThemeName::Normal => Self::normal(),
             ThemeName::Galaxy => Self::galaxy(),
             ThemeName::Daylight => Self::daylight(),
         }
@@ -334,7 +397,7 @@ pub struct ActivePalette(pub Palette);
 impl Global for ActivePalette {}
 
 pub fn palette(cx: &App) -> Palette {
-    cx.try_global::<ActivePalette>().map(|active| active.0).unwrap_or_else(Palette::orbit)
+    cx.try_global::<ActivePalette>().map(|active| active.0).unwrap_or_else(Palette::ghostty)
 }
 
 pub fn shadow(color: Hsla, y: f32, blur: f32) -> Vec<BoxShadow> {

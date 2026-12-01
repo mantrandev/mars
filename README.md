@@ -23,7 +23,7 @@ Bruno's dynamic variables `{{$randomUUID}}`, `{{$timestamp}}`, `{{$isoTimestamp}
 
 ## Look and keys
 
-Three themes: Orbit (default), Galaxy and Daylight. Switch with the button at the right of the top bar, from ⌘K, or from the View menu. The choice, the sidebar width and the request / response split are remembered.
+Four themes: Ghostty (default), Normal, Galaxy and Daylight. Switch with the button at the right of the top bar, from ⌘K, or from the View menu. The choice, the sidebar width and the request / response split are remembered.
 
 | Keys (Ctrl on Windows and Linux) | Action |
 | --- | --- |
@@ -64,7 +64,7 @@ src/ui/        gpui window: topbar, collection tree, request editor, response, d
   mock.rs, spec.rs  Mock Server and API Specs screens
   overlays.rs  menus, dialogs and the ⌘K palette
   kv_table.rs  the name / value table used for params, headers, form and variables
-src/theme.rs   the Orbit, Galaxy and Daylight palettes, fonts and sizes
+src/theme.rs   the Ghostty, Normal, Galaxy and Daylight palettes, fonts and sizes
 assets/fonts   Geist and Geist Mono, with their license
 src/backend/
   request.rs   fills in {{variables}}, builds the final request

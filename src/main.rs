@@ -16,7 +16,7 @@ fn main() {
     gpui_kit::application().with_assets(ui::assets::MarsAssets).run(|cx| {
         gpui_kit::init(cx);
         theme::load_fonts(cx);
-        theme::apply(theme::ThemeName::Orbit, cx);
+        theme::apply(theme::ThemeName::Ghostty, cx);
         ui::menus::install(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1440.), px(900.)), cx))),

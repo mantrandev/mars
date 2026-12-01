@@ -800,7 +800,8 @@ impl Render for MarsApp {
             }))
             .on_action(cx.listener(|this, _: &crate::ui::actions::NextTab, window, cx| this.cycle_tab(1, window, cx)))
             .on_action(cx.listener(|this, _: &crate::ui::actions::PreviousTab, window, cx| this.cycle_tab(-1, window, cx)))
-            .on_action(cx.listener(|this, _: &crate::ui::actions::UseOrbitTheme, _, cx| this.set_theme(ThemeName::Orbit, cx)))
+            .on_action(cx.listener(|this, _: &crate::ui::actions::UseGhosttyTheme, _, cx| this.set_theme(ThemeName::Ghostty, cx)))
+            .on_action(cx.listener(|this, _: &crate::ui::actions::UseNormalTheme, _, cx| this.set_theme(ThemeName::Normal, cx)))
             .on_action(cx.listener(|this, _: &crate::ui::actions::UseGalaxyTheme, _, cx| this.set_theme(ThemeName::Galaxy, cx)))
             .on_action(cx.listener(|this, _: &crate::ui::actions::UseDaylightTheme, _, cx| this.set_theme(ThemeName::Daylight, cx)))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
