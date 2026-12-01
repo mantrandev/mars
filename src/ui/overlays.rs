@@ -23,6 +23,7 @@ impl MarsApp {
             action("New request", "ui/plus.svg", Some(shortcut("N")), |this, window, cx| this.new_request_here(window, cx)),
             action("New collection", "ui/folder.svg", Some(shortcut("⇧N")), |this, window, cx| this.new_collection(window, cx)),
             action("Import…", "ui/download.svg", Some(shortcut("O")), |this, window, cx| this.open_import(window, cx)),
+            action("Share with a nearby computer…", "ui/network.svg", None, |this, window, cx| this.open_nearby(window, cx)),
             action("Open API spec…", "ui/file.svg", Some(shortcut("⇧O")), |this, window, cx| this.open_spec_file(window, cx)),
             action("New mock server", "ui/server.svg", None, |this, window, cx| this.new_mock_server(window, cx)),
             action("Edit environments…", "ui/layers.svg", Some(shortcut("E")), |this, window, cx| this.open_environments(window, cx)),
@@ -252,7 +253,7 @@ impl MarsApp {
         )
     }
 
-    fn dialog_frame(&self, p: &Palette, heading: &str, subtitle: Option<AnyElement>, width: f32, body: AnyElement, footer: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+    pub fn dialog_frame(&self, p: &Palette, heading: &str, subtitle: Option<AnyElement>, width: f32, body: AnyElement, footer: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("overlay")
             .absolute()
@@ -304,14 +305,14 @@ impl MarsApp {
             .into_any_element()
     }
 
-    fn cancel_button(&self, p: &Palette, label: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub fn cancel_button(&self, p: &Palette, label: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
         button(p, "dialog-cancel", label, Tone::Ghost, false).on_click(cx.listener(|this, _, _, cx| {
             this.dialog = None;
             cx.notify();
         }))
     }
 
-    fn filled_input(p: &Palette, input: &Entity<InputState>) -> Div {
+    pub fn filled_input(p: &Palette, input: &Entity<InputState>) -> Div {
         div().h(px(34.)).px(px(10.)).flex().items_center().rounded(px(7.)).bg(p.hover).border_1().border_color(p.border_subtle).text_size(px(13.)).child(Input::new(input).appearance(false).h(px(32.)))
     }
 
@@ -347,6 +348,7 @@ impl MarsApp {
             Dialog::Environments => self.render_environments(p, cx),
             Dialog::Search { .. } => return None,
             Dialog::Import => self.render_import(p, cx),
+            Dialog::Nearby(_) => self.render_nearby(p, cx),
         })
     }
 
@@ -462,7 +464,8 @@ impl MarsApp {
                     .child(card("import-spec", "ui/layers.svg", "OpenAPI spec", "Browse it, then create a collection or a mock.").on_click(cx.listener(|this, _, window, cx| {
                         this.dialog = None;
                         this.open_spec_file(window, cx);
-                    }))),
+                    })))
+                    .child(card("import-nearby", "ui/network.svg", "Nearby computer", "Receive a workspace from Mars on the same network.").on_click(cx.listener(|this, _, window, cx| this.open_nearby(window, cx)))),
             )
             .child(
                 div()

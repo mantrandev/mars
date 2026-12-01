@@ -113,6 +113,7 @@ pub enum Dialog {
     Confirm { message: SharedString, confirm: Attempt },
     Environments,
     Import,
+    Nearby(crate::ui::nearby::Nearby),
     Search { input: Entity<InputState>, selected: usize, _subscription: Subscription },
 }
 
@@ -1498,7 +1499,7 @@ impl MarsApp {
         cx.notify();
     }
 
-    fn import_payload(&mut self, payload: ImportPayload, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+    pub fn import_payload(&mut self, payload: ImportPayload, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         let workspace_id = self.workspace_id.ok_or("No workspace")?;
         self.db.import(workspace_id, &payload.collections, &payload.environments)?;
         self.reload(window, cx);
@@ -1562,20 +1563,23 @@ impl MarsApp {
         cx.notify();
     }
 
-    pub fn export(&mut self, collection: Option<Named>, cx: &mut Context<Self>) {
-        let Some(workspace) = self.workspace().cloned() else {
-            return;
-        };
-        let Some(trees) = self.report(self.db.export(workspace.id, collection.as_ref().map(|collection| collection.id))) else {
-            return;
-        };
+    pub fn export_content(&mut self, collection: Option<&Named>) -> Option<(String, String)> {
+        let workspace = self.workspace().cloned()?;
+        let trees = self.report(self.db.export(workspace.id, collection.map(|collection| collection.id)))?;
         let environments: Vec<EnvironmentInput> = if collection.is_some() {
             Vec::new()
         } else {
             self.environments.iter().filter(|environment| environment.collection_id.is_none()).map(|environment| EnvironmentInput { name: environment.name.clone(), variables: environment.variables.clone() }).collect()
         };
-        let content = stringify_mars(&trees, &environments);
-        let name = export_file_name(collection.as_ref().map(|collection| collection.name.as_str()).unwrap_or(&workspace.name));
+        let name = collection.map(|collection| collection.name.clone()).unwrap_or(workspace.name);
+        Some((name, stringify_mars(&trees, &environments)))
+    }
+
+    pub fn export(&mut self, collection: Option<Named>, cx: &mut Context<Self>) {
+        let Some((name, content)) = self.export_content(collection.as_ref()) else {
+            return;
+        };
+        let name = export_file_name(&name);
         let directory = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default();
         let receiver = cx.prompt_for_new_path(&directory, Some(&name));
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {

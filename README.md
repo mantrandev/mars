@@ -11,6 +11,7 @@ A small, fast API client. Your requests stay in one file on your computer. Works
 - Write scripts and tests in JavaScript.
 - Run a whole collection at once.
 - Import from Postman, Bruno, cURL or an OpenAPI file.
+- Send a workspace to Mars on a nearby computer on the same network. The other side types a 6-digit code.
 - Run a mock server on your computer.
 - Pick a theme: Ghostty, Normal, Galaxy or Daylight.
 

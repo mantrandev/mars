@@ -6,6 +6,7 @@ pub mod devtools_view;
 pub mod kv_table;
 pub mod menus;
 pub mod mock;
+pub mod nearby;
 pub mod overlays;
 pub mod request_view;
 pub mod runner;
