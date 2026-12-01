@@ -1,6 +1,6 @@
 # Mars
 
-> Mars was born because Postman got too heavy. Sending a request should not need an account, a cloud, or a slow app.
+> Mars was born because Postman got too heavy.
 
 A small, fast API client. Your requests stay in one file on your computer. Works on macOS, Windows and Linux.
 
