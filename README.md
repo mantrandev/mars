@@ -6,7 +6,10 @@ Written in Rust with [gpui](https://gpui.rs) through [GPUI Kit](https://gpui-kit
 
 ## What it does
 
-- Send HTTP requests: params, headers, JSON / text / XML / form bodies, bearer and basic auth.
+- Send HTTP requests: params, headers, JSON / text / XML / form / multipart bodies with file upload, and bearer, basic, API key or OAuth2 auth (client credentials or password grant; the token is cached).
+- Run JavaScript before and after a request (`req`, `res`, `bru`, `pm`), write tests with `test()` and `expect()`, and add assertions such as `res.status eq 200`. Scripts can set runtime and environment variables.
+- Keep Markdown docs on each request.
+- Run a whole collection or folder in order with the Runner, and see status, time and test results for each request.
 - Group requests into collections and folders.
 - Keep any number of workspaces. Each has its own collections and environments.
 - Use environment variables in a request as `{{name}}`.
@@ -15,7 +18,7 @@ Written in Rust with [gpui](https://gpui.rs) through [GPUI Kit](https://gpui-kit
 - Open requests as tabs. Search requests and run actions with ⌘K.
 - Browse an OpenAPI 3 or Swagger 2 file under API Specs, then create a collection or a mock server from it.
 - Run mock servers on localhost: routes with `:params`, several responses per route, matching rules on query, header or body, delays, and a live log of hits.
-- DevTools (⌘J): Console, Network and Performance.
+- DevTools (⌘J): Console, Network, Performance and a Terminal that runs shell commands.
 
 Edits save on their own, 0.4 seconds after you stop typing.
 
@@ -62,6 +65,7 @@ src/ui/        gpui window: topbar, collection tree, request editor, response, d
   shell.rs     title bar, sidebar, tab bar, status bar
   request_view.rs  URL bar, request and response panes
   mock.rs, spec.rs  Mock Server and API Specs screens
+  runner.rs    runs a collection or folder request by request
   overlays.rs  menus, dialogs and the ⌘K palette
   kv_table.rs  the name / value table used for params, headers, form and variables
 src/theme.rs   the Ghostty, Normal, Galaxy and Daylight palettes, fonts and sizes
@@ -71,6 +75,8 @@ src/backend/
   import/      turns Mars / Postman / Bruno / cURL into one tree shape
   db.rs        SQLite: workspaces, collections, items, environments, settings
   http.rs      sends the request with reqwest on a background thread
+  run.rs       one send: pre-request script, OAuth2 token, request, post-response script, tests
+  script.rs    QuickJS sandbox for scripts, tests and assertions
   files.rs     reads a Bruno collection folder or ZIP
   mock.rs      the mock server: route matching and a small HTTP server
   openapi.rs   reads OpenAPI files and turns them into requests
@@ -90,6 +96,6 @@ A workspace export contains its environments, including any secrets in them. A s
 
 ## Not included
 
-Scripts, tests and assertions, GraphQL / gRPC / WebSocket, multipart and file bodies, OAuth, collection runner, git.
+GraphQL / gRPC / WebSocket, OAuth2 authorization code grant, git.
 
-A Bruno or Postman import keeps the request itself and drops scripts, tests, and auth types other than bearer and basic.
+A Bruno import keeps scripts, tests, assertions, docs, multipart bodies, API key and OAuth2 auth. A Postman import keeps the request itself and drops its scripts and tests.
