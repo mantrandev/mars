@@ -8,6 +8,7 @@ pub mod menus;
 pub mod mock;
 pub mod overlays;
 pub mod request_view;
+pub mod runner;
 pub mod shell;
 pub mod spec;
 pub mod widgets;

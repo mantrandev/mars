@@ -446,7 +446,7 @@ impl MarsApp {
         let client = self.client.clone();
         cx.background_executor()
             .spawn(async move {
-                let _ = crate::backend::http::send(&client, crate::backend::model::HttpRequest { method, url, headers: vec![], body: None, timeout_ms: 5000 });
+                let _ = crate::backend::http::send(&client, crate::backend::model::HttpRequest { method, url, timeout_ms: 5000, ..Default::default() });
             })
             .detach();
     }

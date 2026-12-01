@@ -1,11 +1,11 @@
-use crate::backend::model::{AuthMode, BodyMode};
+use crate::backend::model::{AuthMode, BodyMode, FILE_PREFIX, Grant, KeyValue, file_value};
 use crate::backend::request::runtime_headers;
 use crate::theme::{MONO_FONT, Palette, SUBTAB_HEIGHT, TABLE_ROW, TOOLBAR_HEIGHT, glow};
 use crate::ui::app::{Drag, METHODS, MarsApp, MenuEntry, RequestTab, ResponseState, ResponseTab};
 use crate::ui::kv_table::{frame, group_row, header_cell, readonly_row, ACTION_COLUMN, CHECK_COLUMN, NAME_SHARE};
 use crate::ui::shell::shortcut;
 use crate::ui::widgets::{Tone, button, empty_note, icon, icon_button, kbd, method_chip, section_label, status_pill, tab};
-use gpui_kit::component::input::{Editor, Input};
+use gpui_kit::component::input::{Editor, EditorState, Input};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -166,6 +166,10 @@ impl MarsApp {
             RequestTab::Headers => data.headers.iter().filter(|row| row.is_active()).count(),
             RequestTab::Body => usize::from(data.body.mode != BodyMode::None),
             RequestTab::Auth => usize::from(data.auth.mode != AuthMode::None),
+            RequestTab::Script => usize::from(!data.scripts.pre_request.trim().is_empty()) + usize::from(!data.scripts.post_response.trim().is_empty()),
+            RequestTab::Assert => data.assertions.iter().filter(|row| row.is_active()).count(),
+            RequestTab::Tests => usize::from(!data.scripts.tests.trim().is_empty()),
+            RequestTab::Docs => usize::from(!data.docs.trim().is_empty()),
         };
         let bulk_link = |table: &'static str| {
             let accent = p.accent_text;
@@ -251,8 +255,20 @@ impl MarsApp {
                 .gap(px(10.))
                 .child(self.dropdown(p, "body-mode", data.body.mode.label()).on_click(cx.listener(|this, event: &ClickEvent, window, cx| this.mode_menu_body(event.position(), window, cx))))
                 .when(data.body.mode == BodyMode::Form, |this| this.child(self.inputs.form.clone()))
+                .when(data.body.mode == BodyMode::Multipart, |this| {
+                    this.child(self.inputs.multipart.clone()).child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_size(px(12.))
+                            .text_color(p.text3)
+                            .child(format!("Files are sent as {}path) values", FILE_PREFIX))
+                            .child(button(p, "attach-file", "Attach file", Tone::Secondary, false).child(icon("ui/paperclip.svg", 12., p.text2)).on_click(cx.listener(|this, _, window, cx| this.attach_file(window, cx)))),
+                    )
+                })
                 .when(data.body.mode == BodyMode::None, |this| this.child(empty_note(p, "This request has no body.")))
-                .when(!matches!(data.body.mode, BodyMode::None | BodyMode::Form), |this| {
+                .when(!matches!(data.body.mode, BodyMode::None | BodyMode::Form | BodyMode::Multipart), |this| {
                     this.child(div().flex_1().min_h(px(240.)).mx(px(-16.)).font_family(MONO_FONT).text_size(px(12.)).child(Editor::new(&self.inputs.body).appearance(false).h_full()))
                 })
                 .into_any_element(),
@@ -272,6 +288,101 @@ impl MarsApp {
                             .child(Self::filled_field(p, "Password", Input::new(&self.inputs.password).appearance(false).h(px(30.)).mask_toggle()).flex_1()),
                     )
                 })
+                .when(data.auth.mode == AuthMode::ApiKey, |this| {
+                    let in_query = data.auth.key_in_query;
+                    this.child(
+                        div()
+                            .flex()
+                            .gap(px(12.))
+                            .child(Self::filled_field(p, "Key", Input::new(&self.inputs.key_name).appearance(false).h(px(30.))).flex_1())
+                            .child(Self::filled_field(p, "Value", Input::new(&self.inputs.key_value).appearance(false).h(px(30.)).mask_toggle()).flex_1()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(section_label(p, "Add to"))
+                            .child(self.segmented(p, "key-in", [("Header", false), ("Query params", true)], in_query, cx, |this, value, window, cx| this.edit_request(window, cx, |data| data.auth.key_in_query = value))),
+                    )
+                })
+                .when(data.auth.mode == AuthMode::OAuth2, |this| {
+                    let grant = data.auth.grant;
+                    this.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(section_label(p, "Grant type"))
+                            .child(self.segmented(p, "grant", Grant::ALL.map(|grant| (grant.label(), grant)), grant, cx, |this, value, window, cx| this.edit_request(window, cx, |data| data.auth.grant = value))),
+                    )
+                    .child(Self::filled_field(p, "Access token URL", Input::new(&self.inputs.token_url).appearance(false).h(px(30.))))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(12.))
+                            .child(Self::filled_field(p, "Client ID", Input::new(&self.inputs.client_id).appearance(false).h(px(30.))).flex_1())
+                            .child(Self::filled_field(p, "Client secret", Input::new(&self.inputs.client_secret).appearance(false).h(px(30.)).mask_toggle()).flex_1()),
+                    )
+                    .when(grant == Grant::Password, |this| {
+                        this.child(
+                            div()
+                                .flex()
+                                .gap(px(12.))
+                                .child(Self::filled_field(p, "Username", Input::new(&self.inputs.username).appearance(false).h(px(30.))).flex_1())
+                                .child(Self::filled_field(p, "Password", Input::new(&self.inputs.password).appearance(false).h(px(30.)).mask_toggle()).flex_1()),
+                        )
+                    })
+                    .child(Self::filled_field(p, "Scope", Input::new(&self.inputs.scope).appearance(false).h(px(30.))))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .child(button(p, "get-token", "Get token", Tone::Secondary, false).on_click(cx.listener(|this, _, window, cx| this.fetch_oauth_token(window, cx))))
+                            .child(div().text_size(px(12.)).text_color(p.text3).child("Mars fetches and caches the token on send, then adds it as a Bearer header.")),
+                    )
+                })
+                .into_any_element(),
+            RequestTab::Script => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .gap(px(10.))
+                .child(section_label(p, "Pre-request"))
+                .child(Self::code_area(p, &self.inputs.pre_request))
+                .child(section_label(p, "Post-response").mt(px(6.)))
+                .child(Self::code_area(p, &self.inputs.post_response))
+                .child(div().text_size(px(12.)).text_color(p.text3).child("JavaScript with req, res, bru and pm. Use bru.setVar or bru.setEnvVar to pass values between requests."))
+                .into_any_element(),
+            RequestTab::Assert => {
+                let (active, total) = self.inputs.assertions.read(cx).active_count(cx);
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(self.inputs.assertions.clone())
+                    .child(div().text_size(px(12.)).text_color(p.text3).child(format!("{active} of {total} checked · e.g. res.status  eq 200, res.body.id  isNumber")))
+                    .into_any_element()
+            }
+            RequestTab::Tests => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .gap(px(10.))
+                .child(Self::code_area(p, &self.inputs.tests).flex_1())
+                .child(div().text_size(px(12.)).text_color(p.text3).child("test(\"status is 200\", () => expect(res.status).to.equal(200))"))
+                .into_any_element(),
+            RequestTab::Docs => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .gap(px(10.))
+                .child(Self::code_area(p, &self.inputs.docs).flex_1())
+                .child(div().text_size(px(12.)).text_color(p.text3).child("Markdown notes for this request. Exported with the collection."))
                 .into_any_element(),
         };
         div()
@@ -290,9 +401,114 @@ impl MarsApp {
             .child(div().id("request-body").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().px(px(16.)).py(px(14.)).child(content))
     }
 
+    fn code_area(p: &Palette, state: &Entity<EditorState>) -> Div {
+        div().min_h(px(160.)).rounded(px(6.)).border_1().border_color(p.border_subtle).overflow_hidden().font_family(MONO_FONT).text_size(px(12.)).child(Editor::new(state).appearance(false).h_full().min_h(px(160.)))
+    }
+
+    fn segmented<T: Copy + PartialEq + 'static, const N: usize>(
+        &self,
+        p: &Palette,
+        id: &'static str,
+        options: [(&'static str, T); N],
+        current: T,
+        cx: &mut Context<Self>,
+        pick: impl Fn(&mut MarsApp, T, &mut Window, &mut Context<MarsApp>) + Clone + 'static,
+    ) -> Div {
+        let hover = p.active;
+        div().flex().flex_none().w_auto().self_start().p(px(2.)).rounded(px(7.)).bg(p.hover).children(options.into_iter().enumerate().map(|(index, (label, value))| {
+            let on = value == current;
+            let pick = pick.clone();
+            div()
+                .id((id, index))
+                .px(px(10.))
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .rounded(px(5.))
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if on { p.text } else { p.text3 })
+                .when(on, |this| this.bg(p.elevated))
+                .when(!on, |this| this.hover(move |style| style.bg(hover)))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, window, cx| pick(this, value, window, cx)))
+                .child(label)
+        }))
+    }
+
+    fn attach_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_path(false, window, cx, |this, path, window, cx| {
+            let name = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+            let mut rows = this.inputs.multipart.read(cx).rows(cx);
+            rows.retain(|row| !row.name.is_empty() || !row.value.is_empty());
+            rows.push(KeyValue::on(name, file_value(&path.to_string_lossy())));
+            this.inputs.multipart.update(cx, |table, cx| table.set_rows(&rows, window, cx));
+            this.edit_request(window, cx, |data| data.body.multipart = rows);
+            Ok(())
+        });
+    }
+
+    fn fetch_oauth_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(data) = self.selected_data() else {
+            return;
+        };
+        let variables = self.environment_variables();
+        let client = self.client.clone();
+        self.notify_ok("Requesting an access token…");
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { crate::backend::run::fetch_token(&client, &data, &variables) }).await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(token) => {
+                        let preview: String = token.token.chars().take(12).collect();
+                        this.notify_ok(format!("Got an access token: {preview}…"));
+                    }
+                    Err(error) => {
+                        this.report::<()>(Err(format!("Token request failed: {error}")));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn render_tests(&self, p: &Palette, id: i64) -> impl IntoElement + use<> {
+        let results = self.test_results.get(&id).cloned().unwrap_or_default();
+        let passed = results.iter().filter(|test| test.passed).count();
+        div()
+            .id("test-results")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p(px(14.))
+            .gap(px(10.))
+            .when(results.is_empty(), |this| this.child(empty_note(p, "No tests or assertions ran for this response.")))
+            .when(!results.is_empty(), |this| {
+                this.child(div().text_size(px(12.5)).text_color(if passed == results.len() { p.success } else { p.danger }).child(format!("{passed} of {} passed", results.len())))
+                    .child(frame(p).children(results.into_iter().enumerate().map(|(index, test)| {
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap(px(10.))
+                            .min_h(px(TABLE_ROW))
+                            .px(px(12.))
+                            .py(px(7.))
+                            .when(index > 0, |this| this.border_t_1().border_color(p.border_subtle))
+                            .text_size(px(12.5))
+                            .child(div().flex_none().w(px(14.)).text_color(if test.passed { p.success } else { p.danger }).child(if test.passed { "✓" } else { "✕" }))
+                            .child(div().flex().flex_col().flex_1().min_w_0().child(div().text_color(p.text).child(test.name)).when(!test.error.is_empty(), |this| this.child(div().font_family(MONO_FONT).text_size(px(12.)).text_color(p.danger).child(test.error))))
+                    })))
+            })
+    }
+
     fn response_tabs(&self, p: &Palette, headers: usize, cookies: usize, cx: &mut Context<Self>) -> Div {
         let current = self.response_tab;
-        let entries = [(ResponseTab::Body, "Body", 0), (ResponseTab::Headers, "Headers", headers), (ResponseTab::Cookies, "Cookies", cookies), (ResponseTab::Timeline, "Timeline", 0)];
+        let tests = self.selected_id.and_then(|id| self.test_results.get(&id)).map(Vec::len).unwrap_or(0);
+        let entries = [(ResponseTab::Body, "Body", 0), (ResponseTab::Headers, "Headers", headers), (ResponseTab::Cookies, "Cookies", cookies), (ResponseTab::Timeline, "Timeline", 0), (ResponseTab::Tests, "Tests", tests)];
         div().flex().gap(px(2.)).children(entries.into_iter().map(|(value, label, count)| {
             tab(p, label, label, count, value == current).on_click(cx.listener(move |this, _, _, cx| {
                 this.response_tab = value;
@@ -398,6 +614,7 @@ impl MarsApp {
                         .render_pairs(p, "response-cookies", cookies.iter().map(|(name, value, attributes)| (name.clone(), if attributes.is_empty() { value.clone() } else { format!("{value}  ·  {attributes}") })).collect(), "The response set no cookies.")
                         .into_any_element(),
                     ResponseTab::Timeline => self.render_timeline(p, id, &response).into_any_element(),
+                    ResponseTab::Tests => self.render_tests(p, id).into_any_element(),
                 };
                 shell
                     .child(

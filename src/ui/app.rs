@@ -57,6 +57,7 @@ pub enum TabKey {
     Request(i64),
     Mock(i64),
     Spec(i64),
+    Runner(i64),
 }
 
 impl TabKey {
@@ -65,6 +66,7 @@ impl TabKey {
             TabKey::Request(id) => format!("r{id}"),
             TabKey::Mock(id) => format!("m{id}"),
             TabKey::Spec(id) => format!("s{id}"),
+            TabKey::Runner(id) => format!("u{id}"),
         }
     }
 
@@ -75,6 +77,7 @@ impl TabKey {
             "r" => Some(TabKey::Request(id)),
             "m" => Some(TabKey::Mock(id)),
             "s" => Some(TabKey::Spec(id)),
+            "u" => Some(TabKey::Runner(id)),
             _ => None,
         }
     }
@@ -110,20 +113,29 @@ pub struct SearchHit {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum RequestTab {
     Params,
-    Headers,
     Body,
+    Headers,
     Auth,
+    Script,
+    Assert,
+    Tests,
+    Docs,
 }
 
 impl RequestTab {
-    pub const ALL: [RequestTab; 4] = [RequestTab::Params, RequestTab::Headers, RequestTab::Body, RequestTab::Auth];
+    pub const ALL: [RequestTab; 8] =
+        [RequestTab::Params, RequestTab::Body, RequestTab::Headers, RequestTab::Auth, RequestTab::Script, RequestTab::Assert, RequestTab::Tests, RequestTab::Docs];
 
     pub fn label(self) -> &'static str {
         match self {
             RequestTab::Params => "Params",
-            RequestTab::Headers => "Headers",
             RequestTab::Body => "Body",
+            RequestTab::Headers => "Headers",
             RequestTab::Auth => "Auth",
+            RequestTab::Script => "Script",
+            RequestTab::Assert => "Assert",
+            RequestTab::Tests => "Tests",
+            RequestTab::Docs => "Docs",
         }
     }
 }
@@ -134,6 +146,7 @@ pub enum ResponseTab {
     Headers,
     Cookies,
     Timeline,
+    Tests,
 }
 
 pub enum ResponseState {
@@ -157,6 +170,19 @@ pub struct Inputs {
     pub env_name: Entity<InputState>,
     pub env_variables: Entity<KvTable>,
     pub log_filter: Entity<InputState>,
+    pub multipart: Entity<KvTable>,
+    pub key_name: Entity<InputState>,
+    pub key_value: Entity<InputState>,
+    pub token_url: Entity<InputState>,
+    pub client_id: Entity<InputState>,
+    pub client_secret: Entity<InputState>,
+    pub scope: Entity<InputState>,
+    pub pre_request: Entity<EditorState>,
+    pub post_response: Entity<EditorState>,
+    pub tests: Entity<EditorState>,
+    pub assertions: Entity<KvTable>,
+    pub docs: Entity<EditorState>,
+    pub terminal: Entity<InputState>,
 }
 
 pub struct MarsApp {
@@ -191,6 +217,11 @@ pub struct MarsApp {
     pub specs: crate::ui::spec::SpecState,
     pub runtime_open: bool,
     pub sent: HashMap<i64, crate::backend::model::HttpRequest>,
+    pub test_results: HashMap<i64, Vec<crate::backend::script::TestResult>>,
+    pub runtime_vars: HashMap<String, String>,
+    pub tokens: crate::backend::run::TokenCache,
+    pub runner: crate::ui::runner::RunnerState,
+    pub terminal: Vec<crate::ui::devtools::TerminalEntry>,
     pub response_raw: bool,
     pub devtools: DevTools,
     perf_task: Option<Task<()>>,
@@ -235,6 +266,7 @@ impl MarsApp {
         let input = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
         };
+        let script_editor = |window: &mut Window, cx: &mut Context<Self>| cx.new(|cx| EditorState::new(window, cx).language("javascript").line_number(true).soft_wrap(true));
         let editor = |window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| EditorState::new(window, cx).language("json").line_number(false).soft_wrap(true))
         };
@@ -257,6 +289,19 @@ impl MarsApp {
             env_name: input("environment name", window, cx),
             env_variables: cx.new(|cx| KvTable::new("Variable", "Variable", window, cx)),
             log_filter: input("Filter", window, cx),
+            multipart: cx.new(|cx| KvTable::new("Field", "Name", window, cx)),
+            key_name: input("X-API-Key", window, cx),
+            key_value: input("value or {{apiKey}}", window, cx),
+            token_url: input("https://auth.example.com/oauth/token", window, cx),
+            client_id: input("client id", window, cx),
+            client_secret: cx.new(|cx| InputState::new(window, cx).placeholder("client secret").masked(true)),
+            scope: input("read write", window, cx),
+            pre_request: script_editor(window, cx),
+            post_response: script_editor(window, cx),
+            tests: script_editor(window, cx),
+            assertions: cx.new(|cx| KvTable::new("res.status", "Expression", window, cx)),
+            docs: cx.new(|cx| EditorState::new(window, cx).language("markdown").line_number(false).soft_wrap(true)),
+            terminal: input("Run a shell command, e.g. curl -I localhost:4010/users", window, cx),
         };
 
         let mut subscriptions = Vec::new();
@@ -266,19 +311,26 @@ impl MarsApp {
             _ => {}
         }));
         subscriptions.push(cx.observe(&inputs.url, |_, _, cx| cx.notify()));
-        for state in [&inputs.token, &inputs.username, &inputs.password] {
+        for state in [&inputs.token, &inputs.username, &inputs.password, &inputs.key_name, &inputs.key_value, &inputs.token_url, &inputs.client_id, &inputs.client_secret, &inputs.scope] {
             subscriptions.push(cx.subscribe_in(state, window, |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => this.sync_from_inputs(window, cx),
                 InputEvent::PressEnter { secondary: true, .. } => this.send(window, cx),
                 _ => {}
             }));
         }
-        subscriptions.push(cx.subscribe_in(&inputs.body, window, |this, _, event: &InputEvent, window, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.sync_from_inputs(window, cx);
+        for editor in [&inputs.body, &inputs.pre_request, &inputs.post_response, &inputs.tests, &inputs.docs] {
+            subscriptions.push(cx.subscribe_in(editor, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.sync_from_inputs(window, cx);
+                }
+            }));
+        }
+        subscriptions.push(cx.subscribe_in(&inputs.terminal, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.run_terminal(window, cx);
             }
         }));
-        for table in [&inputs.params, &inputs.headers, &inputs.form] {
+        for table in [&inputs.params, &inputs.headers, &inputs.form, &inputs.multipart, &inputs.assertions] {
             subscriptions.push(cx.subscribe_in(table, window, |this, _, _: &KvChanged, window, cx| this.sync_from_inputs(window, cx)));
         }
 
@@ -316,6 +368,11 @@ impl MarsApp {
             specs,
             runtime_open: false,
             sent: HashMap::new(),
+            test_results: HashMap::new(),
+            runtime_vars: HashMap::new(),
+            tokens: crate::backend::run::TokenCache::default(),
+            runner: crate::ui::runner::RunnerState::default(),
+            terminal: Vec::new(),
             response_raw: false,
             devtools: DevTools::new(),
             perf_task: None,
@@ -520,6 +577,7 @@ impl MarsApp {
             TabKey::Request(id) => requests.contains(id),
             TabKey::Mock(id) => mocks.contains(id),
             TabKey::Spec(id) => specs.contains(id),
+            TabKey::Runner(id) => if *id > 0 { self.collections.iter().any(|collection| collection.id == *id) } else { requests.contains(&-id) || self.items.iter().any(|item| item.id == -id) },
         });
         self.open_tabs.dedup();
     }
@@ -551,6 +609,9 @@ impl MarsApp {
                 self.selected_id = None;
                 self.load_spec(id, window, cx);
             }
+            TabKey::Runner(_) => {
+                self.selected_id = None;
+            }
         }
         self.save_tabs();
         cx.notify();
@@ -567,6 +628,18 @@ impl MarsApp {
         inputs.token.update(cx, |state, cx| state.set_value(data.auth.token.clone(), window, cx));
         inputs.username.update(cx, |state, cx| state.set_value(data.auth.username.clone(), window, cx));
         inputs.password.update(cx, |state, cx| state.set_value(data.auth.password.clone(), window, cx));
+        inputs.multipart.update(cx, |table, cx| table.set_rows(&data.body.multipart, window, cx));
+        inputs.key_name.update(cx, |state, cx| state.set_value(data.auth.key_name.clone(), window, cx));
+        inputs.key_value.update(cx, |state, cx| state.set_value(data.auth.key_value.clone(), window, cx));
+        inputs.token_url.update(cx, |state, cx| state.set_value(data.auth.token_url.clone(), window, cx));
+        inputs.client_id.update(cx, |state, cx| state.set_value(data.auth.client_id.clone(), window, cx));
+        inputs.client_secret.update(cx, |state, cx| state.set_value(data.auth.client_secret.clone(), window, cx));
+        inputs.scope.update(cx, |state, cx| state.set_value(data.auth.scope.clone(), window, cx));
+        inputs.pre_request.update(cx, |state, cx| state.set_value(data.scripts.pre_request.clone(), window, cx));
+        inputs.post_response.update(cx, |state, cx| state.set_value(data.scripts.post_response.clone(), window, cx));
+        inputs.tests.update(cx, |state, cx| state.set_value(data.scripts.tests.clone(), window, cx));
+        inputs.assertions.update(cx, |table, cx| table.set_rows(&data.assertions, window, cx));
+        inputs.docs.update(cx, |state, cx| state.set_value(data.docs.clone(), window, cx));
         self.load_response(window, cx);
     }
 
@@ -596,6 +669,18 @@ impl MarsApp {
         data.auth.token = inputs.token.read(cx).value().to_string();
         data.auth.username = inputs.username.read(cx).value().to_string();
         data.auth.password = inputs.password.read(cx).value().to_string();
+        data.body.multipart = inputs.multipart.read(cx).rows(cx);
+        data.auth.key_name = inputs.key_name.read(cx).value().to_string();
+        data.auth.key_value = inputs.key_value.read(cx).value().to_string();
+        data.auth.token_url = inputs.token_url.read(cx).value().to_string();
+        data.auth.client_id = inputs.client_id.read(cx).value().to_string();
+        data.auth.client_secret = inputs.client_secret.read(cx).value().to_string();
+        data.auth.scope = inputs.scope.read(cx).value().to_string();
+        data.scripts.pre_request = inputs.pre_request.read(cx).value().to_string();
+        data.scripts.post_response = inputs.post_response.read(cx).value().to_string();
+        data.scripts.tests = inputs.tests.read(cx).value().to_string();
+        data.assertions = inputs.assertions.read(cx).rows(cx);
+        data.docs = inputs.docs.read(cx).value().to_string();
         self.change_request(data, window, cx);
     }
 
@@ -655,6 +740,7 @@ impl MarsApp {
         };
         let text = match self.response_tab {
             ResponseTab::Body => if self.response_raw { response.body.clone() } else { pretty(&response.body) },
+            ResponseTab::Tests => self.test_results.get(&self.selected_id.unwrap_or_default()).map(|tests| tests.iter().map(|test| format!("{} {}{}", if test.passed { "✓" } else { "✕" }, test.name, if test.error.is_empty() { String::new() } else { format!(" — {}", test.error) })).collect::<Vec<_>>().join("\n")).unwrap_or_default(),
             ResponseTab::Headers | ResponseTab::Cookies | ResponseTab::Timeline => response.headers.iter().map(|(name, value)| format!("{name}: {value}")).collect::<Vec<_>>().join("\n"),
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -677,15 +763,14 @@ impl MarsApp {
         if data.url.trim().is_empty() || self.is_sending() {
             return;
         }
-        let variables: Vec<KeyValue> =
-            self.environments.iter().find(|environment| Some(environment.id) == self.environment_id).map(|environment| environment.variables.clone()).unwrap_or_default();
-        let request = build_http_request(&data, &variables, DEFAULT_TIMEOUT_MS);
-        self.sent.insert(id, request.clone());
+        let input = self.run_input();
+        let preview = build_http_request(&data, &input.environment, DEFAULT_TIMEOUT_MS);
         let client = self.client.clone();
+        let cache = self.tokens.clone();
         self.next_send += 1;
         let token = self.next_send;
         self.responses.insert(id, ResponseState::Loading { token, started: Instant::now() });
-        self.devtools.start_request(token, &request.method, &request.url);
+        self.devtools.start_request(token, &preview.method, &preview.url);
         self.load_response(window, cx);
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             loop {
@@ -704,11 +789,12 @@ impl MarsApp {
         })
         .detach();
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { http::send(&client, request) }).await;
+            let output = cx.background_executor().spawn(async move { crate::backend::run::execute(&client, &data, input, &cache) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if !matches!(this.responses.get(&id), Some(ResponseState::Loading { token: current, .. }) if *current == token) {
                     return;
                 }
+                let result = output.response.clone();
                 this.devtools.finish_request(
                     token,
                     match &result {
@@ -716,6 +802,11 @@ impl MarsApp {
                         Err(error) => NetOutcome::Failed(error.clone()),
                     },
                 );
+                if let Some(sent) = output.sent.clone() {
+                    this.sent.insert(id, sent);
+                }
+                this.test_results.insert(id, output.tests.clone());
+                this.apply_run_effects(&output, cx);
                 this.responses.insert(
                     id,
                     match result {
@@ -730,6 +821,50 @@ impl MarsApp {
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    pub fn run_input(&self) -> crate::backend::run::RunInput {
+        let environment = self.environments.iter().find(|environment| Some(environment.id) == self.environment_id);
+        crate::backend::run::RunInput {
+            environment: environment.map(|environment| environment.variables.clone()).unwrap_or_default(),
+            environment_name: environment.map(|environment| environment.name.clone()).unwrap_or_default(),
+            runtime: self.runtime_vars.clone(),
+        }
+    }
+
+    pub fn apply_run_effects(&mut self, output: &crate::backend::run::RunOutput, cx: &mut Context<Self>) {
+        for log in &output.logs {
+            let level = if log.level == "error" { LogLevel::Error } else { LogLevel::Info };
+            self.devtools.log(level, format!("script {}: {}", log.level, log.text));
+        }
+        for test in &output.tests {
+            let level = if test.passed { LogLevel::Info } else { LogLevel::Error };
+            self.devtools.log(level, format!("{} {}{}", if test.passed { "✓" } else { "✕" }, test.name, if test.error.is_empty() { String::new() } else { format!(" — {}", test.error) }));
+        }
+        self.runtime_vars = output.runtime.clone();
+        if output.environment_changes.is_empty() {
+            return;
+        }
+        let (Some(workspace_id), Some(environment_id)) = (self.workspace_id, self.environment_id) else {
+            self.devtools.log(LogLevel::Error, "bru.setEnvVar was called but no environment is selected");
+            return;
+        };
+        let Some(environment) = self.environments.iter_mut().find(|environment| environment.id == environment_id) else {
+            return;
+        };
+        for (name, value) in &output.environment_changes {
+            match environment.variables.iter_mut().find(|variable| &variable.name == name) {
+                Some(variable) => {
+                    variable.value = value.clone();
+                    variable.enabled = true;
+                }
+                None => environment.variables.push(KeyValue::on(name.clone(), value.clone())),
+            }
+        }
+        let (name, variables) = (environment.name.clone(), environment.variables.clone());
+        let result = self.db.save_environment(Some(environment_id), workspace_id, &name, &variables);
+        self.report(result);
         cx.notify();
     }
 
@@ -825,6 +960,7 @@ impl MarsApp {
             DevTab::Console => self.devtools.logs.clear(),
             DevTab::Network => self.devtools.network.clear(),
             DevTab::Performance => {}
+            DevTab::Terminal => self.terminal.retain(|entry| entry.running),
         }
         cx.notify();
     }
@@ -1245,7 +1381,7 @@ impl MarsApp {
         Ok(())
     }
 
-    fn pick_path(&mut self, directories: bool, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut MarsApp, PathBuf, &mut Window, &mut Context<MarsApp>) -> Result<(), String> + 'static) {
+    pub fn pick_path(&mut self, directories: bool, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut MarsApp, PathBuf, &mut Window, &mut Context<MarsApp>) -> Result<(), String> + 'static) {
         let receiver = cx.prompt_for_paths(PathPromptOptions { files: !directories, directories, multiple: false, prompt: None });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else {

@@ -8,16 +8,18 @@ pub enum DevTab {
     Console,
     Network,
     Performance,
+    Terminal,
 }
 
 impl DevTab {
-    pub const ALL: [DevTab; 3] = [DevTab::Console, DevTab::Network, DevTab::Performance];
+    pub const ALL: [DevTab; 4] = [DevTab::Console, DevTab::Network, DevTab::Performance, DevTab::Terminal];
 
     pub fn label(self) -> &'static str {
         match self {
             DevTab::Console => "Console",
             DevTab::Network => "Network",
             DevTab::Performance => "Performance",
+            DevTab::Terminal => "Terminal",
         }
     }
 
@@ -26,6 +28,7 @@ impl DevTab {
             DevTab::Console => "ui/console.svg",
             DevTab::Network => "ui/network.svg",
             DevTab::Performance => "ui/gauge.svg",
+            DevTab::Terminal => "ui/terminal.svg",
         }
     }
 }
@@ -56,6 +59,40 @@ pub struct NetEntry {
     pub method: String,
     pub url: String,
     pub outcome: NetOutcome,
+}
+
+pub struct TerminalEntry {
+    pub command: String,
+    pub output: String,
+    pub code: Option<i32>,
+    pub running: bool,
+}
+
+pub fn shell_command(command: &str) -> std::process::Command {
+    let mut process = if cfg!(windows) {
+        let mut process = std::process::Command::new("cmd");
+        process.args(["/C", command]);
+        process
+    } else {
+        let mut process = std::process::Command::new(std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()));
+        process.args(["-lc", command]);
+        process
+    };
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        process.current_dir(home);
+    }
+    process
+}
+
+pub fn run_shell(command: &str) -> (String, Option<i32>) {
+    match shell_command(command).stdin(std::process::Stdio::null()).output() {
+        Ok(output) => {
+            let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+            text.push_str(&String::from_utf8_lossy(&output.stderr));
+            (text.trim_end().to_string(), output.status.code())
+        }
+        Err(error) => (error.to_string(), None),
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -175,6 +212,13 @@ mod tests {
         assert_eq!(tools.network[0].outcome, NetOutcome::Done { status: 200, ms: 12, size: 34 });
         assert_eq!(tools.logs.len(), 2);
         assert!(tools.logs[1].text.starts_with("← 200 GET https://a.test"));
+    }
+
+    #[test]
+    fn runs_a_shell_command() {
+        let (output, code) = run_shell("echo mars");
+        assert_eq!(code, Some(0));
+        assert!(output.ends_with("mars"));
     }
 
     #[test]

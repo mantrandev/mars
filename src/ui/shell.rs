@@ -208,6 +208,7 @@ impl MarsApp {
         vec![
             MenuEntry::new("New request", move |this, window, cx| this.new_item(id, None, ItemKind::Request, window, cx)),
             MenuEntry::new("New folder", move |this, window, cx| this.new_item(id, None, ItemKind::Folder, window, cx)),
+            MenuEntry::new("Run collection", move |this, window, cx| this.open_runner(id, window, cx)),
             MenuEntry::new("Rename", move |this, window, cx| this.rename(Kind::Collection, id, &name, window, cx)),
             MenuEntry::new("Export", move |this, _, cx| this.export(Some(exported.clone()), cx)),
             MenuEntry::new("Delete", move |this, _, cx| this.delete_collection(&named, cx)).danger(),
@@ -220,6 +221,7 @@ impl MarsApp {
         if item.kind == ItemKind::Folder {
             entries.push(MenuEntry::new("New request", move |this, window, cx| this.new_item(collection_id, Some(id), ItemKind::Request, window, cx)));
             entries.push(MenuEntry::new("New folder", move |this, window, cx| this.new_item(collection_id, Some(id), ItemKind::Folder, window, cx)));
+            entries.push(MenuEntry::new("Run folder", move |this, window, cx| this.open_runner(-id, window, cx)));
         } else {
             let copy = item.clone();
             entries.push(MenuEntry::new("Duplicate", move |this, window, cx| this.duplicate(&copy, window, cx)));
@@ -464,6 +466,7 @@ impl MarsApp {
             TabKey::Request(id) => self.item_name(id).map(|(method, name)| (Some(method), name, "")),
             TabKey::Mock(id) => self.mocks.server(id).map(|server| (None, server.name.clone(), "ui/server.svg")),
             TabKey::Spec(id) => self.specs.row(id).map(|row| (None, row.name.clone(), "ui/file.svg")),
+            TabKey::Runner(id) => self.runner_target_name(id).map(|name| (None, format!("Run · {name}"), "ui/play.svg")),
         }
     }
 
@@ -481,7 +484,8 @@ impl MarsApp {
                     .id(("tab", index))
                     .group("tab")
                     .flex()
-                    .flex_none()
+                    .flex_shrink(1.)
+                    .min_w(px(96.))
                     .items_center()
                     .gap(px(7.))
                     .h(px(30.))
@@ -542,6 +546,7 @@ impl MarsApp {
             Some(TabKey::Request(_)) => self.breadcrumb(),
             Some(TabKey::Mock(id)) => vec!["Mock Servers".into(), self.mocks.server(id).map(|server| server.name.clone()).unwrap_or_default()],
             Some(TabKey::Spec(id)) => vec!["API Specs".into(), self.specs.row(id).map(|row| row.name.clone()).unwrap_or_default()],
+            Some(TabKey::Runner(id)) => vec!["Runner".into(), self.runner_target_name(id).unwrap_or_default()],
             None => Vec::new(),
         };
         let crumb_count = crumbs.len();
@@ -552,13 +557,15 @@ impl MarsApp {
             .gap(px(2.))
             .h(px(TABBAR_HEIGHT))
             .pr(px(PANEL_MARGIN + 6.))
-            .child(div().id("tabs").flex().items_center().gap(px(2.)).flex_1().min_w_0().overflow_x_scroll().children(tabs).child(
+            .child(div().id("tabs").flex().flex_shrink(1.).items_center().gap(px(2.)).min_w_0().overflow_x_scroll().children(tabs))
+            .child(
                 icon_button(p, "new-tab", "ui/plus.svg", 12., 26.)
                     .ml(px(4.))
                     .tooltip(|window, cx| Tooltip::new(format!("New request ({})", shortcut("N"))).build(window, cx))
                     .on_click(cx.listener(|this, _, window, cx| this.new_request_here(window, cx))),
-            ))
-            .child(div().flex().flex_none().items_center().gap(px(6.)).text_size(px(12.)).children(crumbs.into_iter().enumerate().flat_map(|(index, crumb)| {
+            )
+            .child(div().flex_1().min_w(px(12.)))
+            .child(div().flex().flex_shrink(1.).min_w_0().max_w(px(280.)).overflow_hidden().whitespace_nowrap().items_center().gap(px(6.)).text_size(px(12.)).children(crumbs.into_iter().enumerate().flat_map(|(index, crumb)| {
                 let last = index + 1 == crumb_count;
                 let separator = (index > 0).then(|| icon("ui/chevron-right.svg", 10., p.text_disabled).into_any_element());
                 separator.into_iter().chain(std::iter::once(div().text_color(if last { p.text2 } else { p.text3 }).child(crumb).into_any_element()))
@@ -633,6 +640,7 @@ impl MarsApp {
                 }
             }
             Some(TabKey::Spec(id)) => self.specs.row(id).map(|row| format!("{} · {}", row.name, row.path)).unwrap_or_default(),
+            Some(TabKey::Runner(_)) => self.runner_summary(),
             _ => format!(
                 "{collections} {} · {requests} {}",
                 if collections == 1 { "collection" } else { "collections" },
@@ -750,6 +758,7 @@ impl Render for MarsApp {
             Some(TabKey::Request(_)) if self.selected().is_some() => self.render_request(&p, cx),
             Some(TabKey::Mock(_)) => self.render_mock(&p, cx),
             Some(TabKey::Spec(_)) => self.render_spec(&p, cx),
+            Some(TabKey::Runner(id)) => self.render_runner(id, &p, cx),
             _ => self.render_empty(&p, cx).into_any_element(),
         };
         let titlebar = self.render_titlebar(&p, cx);

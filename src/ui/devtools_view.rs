@@ -1,6 +1,6 @@
 use crate::theme::{MONO_FONT, Palette, SUBTAB_HEIGHT, TABLE_ROW};
 use crate::ui::app::MarsApp;
-use crate::ui::devtools::{DevTab, LogLevel, NetOutcome, memory, uptime};
+use crate::ui::devtools::{DevTab, LogLevel, MAX_ENTRIES, NetOutcome, TerminalEntry, memory, run_shell, uptime};
 use crate::ui::request_view::format_size;
 use crate::ui::widgets::{count_badge, empty_note, icon, icon_button, method_text};
 use gpui_kit::component::input::Input;
@@ -31,6 +31,7 @@ impl MarsApp {
                     DevTab::Console => self.devtools.logs.len(),
                     DevTab::Network => self.devtools.network.len(),
                     DevTab::Performance => 0,
+                    DevTab::Terminal => self.terminal.len(),
                 };
                 div()
                     .id(candidate.label())
@@ -52,7 +53,10 @@ impl MarsApp {
                     .on_click(cx.listener(move |this, _, _, cx| this.set_dev_tab(candidate, cx)))
             }))
             .child(div().flex_1())
-            .when(tab != DevTab::Performance, |this| {
+            .when(tab == DevTab::Terminal, |this| {
+                this.child(icon_button(p, "terminal-clear", "ui/trash.svg", 12., 26.).tooltip(|window, cx| Tooltip::new("Clear").build(window, cx)).on_click(cx.listener(|this, _, _, cx| this.clear_dev_tab(cx))))
+            })
+            .when(tab == DevTab::Console || tab == DevTab::Network, |this| {
                 this.child(
                     div()
                         .flex()
@@ -74,8 +78,23 @@ impl MarsApp {
             DevTab::Console => self.render_console(p, &filter).into_any_element(),
             DevTab::Network => self.render_network(p, &filter).into_any_element(),
             DevTab::Performance => self.render_performance(p).into_any_element(),
+            DevTab::Terminal => self.render_terminal(p).into_any_element(),
         };
-        Some(div().flex().flex_col().size_full().child(header).child(div().id("devtools-body").flex_1().min_h_0().overflow_y_scroll().child(body)).into_any_element())
+        let prompt = (tab == DevTab::Terminal).then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .h(px(34.))
+                .px(px(14.))
+                .border_t_1()
+                .border_color(p.border_subtle)
+                .font_family(MONO_FONT)
+                .child(div().text_size(px(12.)).text_color(p.accent_text).child("$"))
+                .child(div().flex_1().text_size(px(12.)).child(Input::new(&self.inputs.terminal).appearance(false).h(px(30.))))
+        });
+        Some(div().flex().flex_col().size_full().child(header).child(div().id("devtools-body").flex_1().min_h_0().overflow_y_scroll().child(body)).children(prompt).into_any_element())
     }
 
     fn render_console(&self, p: &Palette, filter: &str) -> Div {
@@ -150,6 +169,67 @@ impl MarsApp {
                 .child(cell(90.).text_color(color).child(status))
                 .child(cell(80.).text_color(p.text2).child(duration))
                 .child(cell(80.).text_color(p.text2).child(size))
+        }))
+    }
+
+    pub fn run_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let command = self.inputs.terminal.read(cx).value().trim().to_string();
+        if command.is_empty() {
+            return;
+        }
+        if command == "clear" {
+            self.terminal.retain(|entry| entry.running);
+            self.inputs.terminal.update(cx, |state, cx| state.set_value("", window, cx));
+            cx.notify();
+            return;
+        }
+        self.inputs.terminal.update(cx, |state, cx| state.set_value("", window, cx));
+        self.terminal.push(TerminalEntry { command: command.clone(), output: String::new(), code: None, running: true });
+        if self.terminal.len() > MAX_ENTRIES {
+            self.terminal.remove(0);
+        }
+        let index = self.terminal.len() - 1;
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let task = command.clone();
+            let (output, code) = cx.background_executor().spawn(async move { run_shell(&task) }).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(entry) = this.terminal.get_mut(index).filter(|entry| entry.running && entry.command == command) {
+                    entry.output = output;
+                    entry.code = code;
+                    entry.running = false;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn render_terminal(&self, p: &Palette) -> Div {
+        if self.terminal.is_empty() {
+            return empty_note(p, "Run shell commands without leaving Mars. Try curl against a mock server.");
+        }
+        div().flex().flex_col().py(px(8.)).font_family(MONO_FONT).text_size(px(12.)).children(self.terminal.iter().map(|entry| {
+            let failed = entry.code.is_some_and(|code| code != 0) || (!entry.running && entry.code.is_none());
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .px(px(14.))
+                .py(px(4.))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(div().text_color(if failed { p.danger } else { p.accent_text }).child("$"))
+                        .child(div().flex_1().min_w_0().text_color(p.text).child(entry.command.clone()))
+                        .child(div().text_color(p.text3).child(match (entry.running, entry.code) {
+                            (true, _) => "running…".to_string(),
+                            (false, Some(code)) => format!("exit {code}"),
+                            (false, None) => "killed".to_string(),
+                        })),
+                )
+                .when(!entry.output.is_empty(), |this| this.child(div().pl(px(16.)).text_color(if failed { p.danger } else { p.text2 }).child(entry.output.clone())))
         }))
     }
 

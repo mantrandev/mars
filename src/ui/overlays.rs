@@ -32,6 +32,10 @@ impl MarsApp {
             let id = environment.id;
             actions.push(action(format!("Switch environment: {}", environment.name), "ui/layers.svg", None, move |this, _, cx| this.select_environment(Some(id), cx)));
         }
+        for collection in &self.collections {
+            let id = collection.id;
+            actions.push(action(format!("Run collection: {}", collection.name), "ui/play.svg", None, move |this, window, cx| this.open_runner(id, window, cx)));
+        }
         for server in &self.mocks.servers {
             let id = server.id;
             let verb = if self.mocks.running.contains_key(&id) { "Stop" } else { "Start" };
