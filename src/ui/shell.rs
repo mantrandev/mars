@@ -80,10 +80,10 @@ impl MarsApp {
                             .items_center()
                             .justify_center()
                             .rounded(px(5.))
-                            .bg(linear_gradient(135., linear_color_stop(p.var_text, 0.), linear_color_stop(p.accent, 1.)))
+                            .bg(p.accent)
                             .text_size(px(10.5))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(gpui_kit::white())
+                            .text_color(p.on_accent)
                             .child(initial),
                     )
                     .child(div().max_w(px(200.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(workspace_name))
@@ -610,7 +610,6 @@ impl MarsApp {
                     .bg(p.elevated)
                     .border_1()
                     .border_color(p.border_subtle)
-                    .shadow(crate::theme::shadow(p.accent_glow.opacity(0.7), 0., 60.))
                     .child(img(large_logo(p)).size(px(56.))),
             )
             .child(div().text_size(px(26.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Ready for launch"))
@@ -837,7 +836,6 @@ impl Render for MarsApp {
                     cx.stop_propagation();
                 }
             }))
-            .child(div().absolute().top_0().left_0().right_0().h(px(180.)).bg(linear_gradient(180., linear_color_stop(p.glow, 0.), linear_color_stop(p.glow.opacity(0.), 1.))))
             .child(titlebar)
             .child(
                 div()

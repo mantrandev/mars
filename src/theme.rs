@@ -80,7 +80,6 @@ pub struct Palette {
     pub selected: Hsla,
     pub scrim: Hsla,
     pub line_current: Hsla,
-    pub glow: Hsla,
     pub border_subtle: Hsla,
     pub border: Hsla,
     pub border_strong: Hsla,
@@ -92,9 +91,6 @@ pub struct Palette {
     pub accent: Hsla,
     pub accent_text: Hsla,
     pub accent_soft: Hsla,
-    pub grad_from: Hsla,
-    pub grad_to: Hsla,
-    pub accent_glow: Hsla,
     pub focus: Hsla,
     pub selection: Hsla,
     pub var_text: Hsla,
@@ -146,7 +142,6 @@ impl Palette {
             selected: solid(0x393C47),
             scrim: alpha(0x15171B, 0.6),
             line_current: alpha(0xFFFFFF, 0.035),
-            glow: alpha(0x6FA8F0, 0.05),
             border_subtle: alpha(0xFFFFFF, 0.05),
             border: solid(0x363A46),
             border_strong: solid(0x4B4F5D),
@@ -158,9 +153,6 @@ impl Palette {
             accent: solid(0x6FA8F0),
             accent_text: solid(0x8DBBF5),
             accent_soft: alpha(0x6FA8F0, 0.14),
-            grad_from: solid(0x7FB3F3),
-            grad_to: solid(0x5F9AE8),
-            accent_glow: alpha(0x6FA8F0, 0.30),
             focus: alpha(0x6FA8F0, 0.45),
             selection: alpha(0x6FA8F0, 0.28),
             var_text: solid(0xA99BFF),
@@ -204,7 +196,6 @@ impl Palette {
             selected: alpha(0xFFFFFF, 0.07),
             scrim: alpha(0x080808, 0.66),
             line_current: alpha(0xFFFFFF, 0.035),
-            glow: alpha(0xCDAE8A, 0.05),
             border_subtle: alpha(0xFFFFFF, 0.05),
             border: solid(0x30302E),
             border_strong: solid(0x42423F),
@@ -216,9 +207,6 @@ impl Palette {
             accent: solid(0xE4E2DD),
             accent_text: solid(0xF2F0EB),
             accent_soft: alpha(0xE4E2DD, 0.10),
-            grad_from: solid(0xF2F0EB),
-            grad_to: solid(0xD6D4CF),
-            accent_glow: alpha(0xE4E2DD, 0.14),
             focus: alpha(0xE4E2DD, 0.35),
             selection: alpha(0xD7A978, 0.28),
             var_text: solid(0xD7A978),
@@ -261,7 +249,6 @@ impl Palette {
             selected: alpha(0xFF7A45, 0.13),
             scrim: alpha(0x04050C, 0.7),
             line_current: alpha(0xB4A1FF, 0.05),
-            glow: alpha(0x8C78DC, 0.10),
             border_subtle: alpha(0xB4BEFF, 0.07),
             border: alpha(0xB4BEFF, 0.11),
             border_strong: alpha(0xB4BEFF, 0.18),
@@ -273,9 +260,6 @@ impl Palette {
             accent: solid(0xFF7A45),
             accent_text: solid(0xFF9466),
             accent_soft: alpha(0xFF7A45, 0.14),
-            grad_from: solid(0xFF915F),
-            grad_to: solid(0xF56A33),
-            accent_glow: alpha(0xFF7A45, 0.36),
             focus: alpha(0xFF7A45, 0.45),
             selection: alpha(0xB4A1FF, 0.30),
             var_text: solid(0xB4A1FF),
@@ -305,7 +289,6 @@ impl Palette {
             selected: alpha(0xE24E1B, 0.10),
             scrim: alpha(0x171410, 0.36),
             line_current: alpha(0x171410, 0.035),
-            glow: alpha(0xE24E1B, 0.05),
             border_subtle: alpha(0x171410, 0.07),
             border: alpha(0x171410, 0.12),
             border_strong: alpha(0x171410, 0.22),
@@ -317,9 +300,6 @@ impl Palette {
             accent: solid(0xE24E1B),
             accent_text: solid(0xC9431A),
             accent_soft: alpha(0xE24E1B, 0.10),
-            grad_from: solid(0xF0642F),
-            grad_to: solid(0xDC4716),
-            accent_glow: alpha(0xE24E1B, 0.28),
             focus: alpha(0xE24E1B, 0.35),
             selection: alpha(0xE24E1B, 0.22),
             var_text: solid(0x6A52E0),
@@ -410,10 +390,6 @@ pub fn shadow_md(p: &Palette) -> Vec<BoxShadow> {
 
 pub fn shadow_lg(p: &Palette) -> Vec<BoxShadow> {
     shadow(p.shadow.opacity(if p.dark { 1.2 } else { 1.3 }), 28., 72.)
-}
-
-pub fn glow(p: &Palette) -> Vec<BoxShadow> {
-    shadow(p.accent_glow, 6., 20.)
 }
 
 pub fn load_fonts(cx: &mut App) {

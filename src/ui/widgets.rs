@@ -1,4 +1,4 @@
-use crate::theme::{MONO_FONT, Palette, SUBTAB_HEIGHT, UI_FONT, glow, method_label};
+use crate::theme::{MONO_FONT, Palette, SUBTAB_HEIGHT, UI_FONT, method_label};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -33,10 +33,9 @@ pub fn button(p: &Palette, id: impl Into<ElementId>, label: impl Into<SharedStri
     let (hover, active) = (p.hover, p.active);
     let styled = match tone {
         Tone::Primary => base
-            .bg(linear_gradient(180., linear_color_stop(p.grad_from, 0.), linear_color_stop(p.grad_to, 1.)))
+            .bg(p.accent)
             .text_color(p.on_accent)
-            .font_weight(FontWeight::SEMIBOLD)
-            .when(!disabled, |this| this.shadow(glow(p))),
+            .font_weight(FontWeight::SEMIBOLD),
         Tone::Secondary => base.bg(p.elevated).border_1().border_color(p.border).text_color(p.text),
         Tone::Ghost => base.text_color(p.text2),
         Tone::Danger => base.bg(p.danger_solid).text_color(gpui_kit::white()).font_weight(FontWeight::SEMIBOLD),

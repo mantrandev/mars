@@ -67,7 +67,7 @@ fn planet(palette: &Palette, size: u32) -> String {
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 40 40" fill="none"><g transform="rotate(-22 20 20)"><ellipse cx="20" cy="20" rx="18" ry="5.4" stroke="{ring}" stroke-width="2"/></g><circle cx="20" cy="20" r="10" fill="{from}"/><path d="M11.3 15a10 10 0 0 1 17.4 0Q20 18 11.3 15Z" fill="{light}" opacity=".55"/><circle cx="16.5" cy="22.5" r="2" fill="#000" opacity=".16"/><circle cx="23.5" cy="25" r="1.3" fill="#000" opacity=".16"/><g transform="rotate(-22 20 20)"><path d="M2 20A18 5.4 0 0 0 38 20" stroke="{ring}" stroke-width="2" stroke-linecap="round"/></g><circle cx="35" cy="9" r="1.6" fill="{moon}"/></svg>"##,
         ring = css(palette.text2),
         from = css(palette.accent),
-        light = css(palette.grad_from),
+        light = css(palette.accent_text),
         moon = css(palette.var_text),
     )
 }

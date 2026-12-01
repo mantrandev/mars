@@ -1,6 +1,6 @@
 use crate::backend::model::{AuthMode, BodyMode, FILE_PREFIX, Grant, KeyValue, file_value};
 use crate::backend::request::runtime_headers;
-use crate::theme::{MONO_FONT, Palette, SUBTAB_HEIGHT, TABLE_ROW, TOOLBAR_HEIGHT, glow};
+use crate::theme::{MONO_FONT, Palette, SUBTAB_HEIGHT, TABLE_ROW, TOOLBAR_HEIGHT};
 use crate::ui::app::{Drag, METHODS, MarsApp, MenuEntry, RequestTab, ResponseState, ResponseTab};
 use crate::ui::kv_table::{frame, group_row, header_cell, readonly_row, ACTION_COLUMN, CHECK_COLUMN, NAME_SHARE};
 use crate::ui::shell::shortcut;
@@ -753,7 +753,7 @@ impl MarsApp {
                             )
                             .child(url_field),
                     )
-                    .child(send.when(!sending && can_send, |this| this.shadow(glow(p)))),
+                    .child(send),
             )
             .child(
                 div()
