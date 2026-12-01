@@ -16,12 +16,12 @@ fn main() {
     gpui_kit::application().with_assets(ui::assets::MarsAssets).run(|cx| {
         gpui_kit::init(cx);
         theme::load_fonts(cx);
-        theme::apply(theme::ThemeName::Galaxy, cx);
+        theme::apply(theme::ThemeName::Orbit, cx);
         ui::menus::install(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1440.), px(900.)), cx))),
-            window_min_size: Some(size(px(960.), px(600.))),
-            titlebar: Some(TitlebarOptions { title: Some("Mars".into()), ..Default::default() }),
+            window_min_size: Some(size(px(1080.), px(640.))),
+            titlebar: Some(TitlebarOptions { title: Some("Mars".into()), appears_transparent: true, traffic_light_position: Some(point(px(16.), px(15.))) }),
             app_id: Some("dev.mantran.mars".into()),
             icon: window_icon(),
             ..Default::default()

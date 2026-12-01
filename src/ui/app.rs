@@ -52,6 +52,34 @@ impl MenuEntry {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TabKey {
+    Request(i64),
+    Mock(i64),
+    Spec(i64),
+}
+
+impl TabKey {
+    pub fn encode(self) -> String {
+        match self {
+            TabKey::Request(id) => format!("r{id}"),
+            TabKey::Mock(id) => format!("m{id}"),
+            TabKey::Spec(id) => format!("s{id}"),
+        }
+    }
+
+    pub fn decode(value: &str) -> Option<Self> {
+        let (kind, id) = value.split_at_checked(1)?;
+        let id = id.parse().ok()?;
+        match kind {
+            "r" => Some(TabKey::Request(id)),
+            "m" => Some(TabKey::Mock(id)),
+            "s" => Some(TabKey::Spec(id)),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Drag {
     Sidebar,
@@ -104,6 +132,8 @@ impl RequestTab {
 pub enum ResponseTab {
     Body,
     Headers,
+    Cookies,
+    Timeline,
 }
 
 pub enum ResponseState {
@@ -126,6 +156,7 @@ pub struct Inputs {
     pub curl: Entity<TextareaState>,
     pub env_name: Entity<InputState>,
     pub env_variables: Entity<KvTable>,
+    pub log_filter: Entity<InputState>,
 }
 
 pub struct MarsApp {
@@ -154,7 +185,13 @@ pub struct MarsApp {
     pub drag: Option<Drag>,
     pub url_offset: std::cell::Cell<Pixels>,
     next_send: u64,
-    pub open_tabs: Vec<i64>,
+    pub open_tabs: Vec<TabKey>,
+    pub active_tab: Option<TabKey>,
+    pub mocks: crate::ui::mock::MockState,
+    pub specs: crate::ui::spec::SpecState,
+    pub runtime_open: bool,
+    pub sent: HashMap<i64, crate::backend::model::HttpRequest>,
+    pub response_raw: bool,
     pub devtools: DevTools,
     perf_task: Option<Task<()>>,
     save_tasks: HashMap<i64, Task<()>>,
@@ -203,10 +240,10 @@ impl MarsApp {
         };
         let inputs = Inputs {
             url: input("https://api.example.com/users or {{host}}/users", window, cx),
-            params: cx.new(|cx| KvTable::new("name", "NAME", window, cx)),
-            headers: cx.new(|cx| KvTable::new("header", "NAME", window, cx)),
+            params: cx.new(|cx| KvTable::new("Parameter", "Name", window, cx)),
+            headers: cx.new(|cx| KvTable::new("Header", "Name", window, cx).flush()),
             body: editor(window, cx),
-            form: cx.new(|cx| KvTable::new("name", "NAME", window, cx)),
+            form: cx.new(|cx| KvTable::new("Field", "Name", window, cx)),
             token: input("token", window, cx),
             username: input("username", window, cx),
             password: cx.new(|cx| InputState::new(window, cx).placeholder("password").masked(true)),
@@ -218,7 +255,8 @@ impl MarsApp {
                     .placeholder("curl -X POST https://api.example.com/users -H 'Content-Type: application/json' -d '{...}'")
             }),
             env_name: input("environment name", window, cx),
-            env_variables: cx.new(|cx| KvTable::new("variable", "VARIABLE", window, cx)),
+            env_variables: cx.new(|cx| KvTable::new("Variable", "Variable", window, cx)),
+            log_filter: input("Filter", window, cx),
         };
 
         let mut subscriptions = Vec::new();
@@ -244,6 +282,8 @@ impl MarsApp {
             subscriptions.push(cx.subscribe_in(table, window, |this, _, _: &KvChanged, window, cx| this.sync_from_inputs(window, cx)));
         }
 
+        let mocks = crate::ui::mock::MockState::new(window, cx);
+        let specs = crate::ui::spec::SpecState::new(window, cx);
         let mut app = Self {
             db,
             client: http::client(),
@@ -264,13 +304,19 @@ impl MarsApp {
             env_draft_id: None,
             inputs,
             focus: cx.focus_handle(),
-            theme: ThemeName::Galaxy,
+            theme: ThemeName::Orbit,
             sidebar_width: SIDEBAR_WIDTH,
             split: 0.5,
             drag: None,
             url_offset: std::cell::Cell::new(Pixels::ZERO),
             next_send: 0,
             open_tabs: Vec::new(),
+            active_tab: None,
+            mocks,
+            specs,
+            runtime_open: false,
+            sent: HashMap::new(),
+            response_raw: false,
             devtools: DevTools::new(),
             perf_task: None,
             save_tasks: HashMap::new(),
@@ -281,7 +327,7 @@ impl MarsApp {
     }
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.theme = self.db.setting("theme").and_then(|value| ThemeName::parse(&value)).unwrap_or(ThemeName::Galaxy);
+        self.theme = self.db.setting("theme").and_then(|value| ThemeName::parse(&value)).unwrap_or(ThemeName::Orbit);
         crate::theme::apply(self.theme, cx);
         if let Some(width) = self.db.setting("sidebar_width").and_then(|value| value.parse::<f32>().ok()) {
             self.sidebar_width = width.clamp(SIDEBAR_MIN, SIDEBAR_MAX);
@@ -418,18 +464,21 @@ impl MarsApp {
         self.reload(window, cx);
         let saved = self.db.setting(&format!("environment.{id}")).and_then(|value| value.parse::<i64>().ok());
         self.environment_id = saved.filter(|saved| self.environments.iter().any(|environment| environment.id == *saved));
-        let requests: HashSet<i64> = self.items.iter().filter(|item| item.kind == ItemKind::Request).map(|item| item.id).collect();
+        self.load_mocks_and_specs(cx);
         self.open_tabs = self
             .db
             .setting(&format!("tabs.{id}"))
-            .map(|value| value.split(',').filter_map(|part| part.parse::<i64>().ok()).filter(|tab| requests.contains(tab)).collect())
+            .map(|value| value.split(',').filter_map(TabKey::decode).collect())
             .unwrap_or_default();
-        self.selected_id = self
-            .db
-            .setting(&format!("selected.{id}"))
-            .and_then(|value| value.parse::<i64>().ok())
-            .filter(|selected| self.open_tabs.contains(selected));
-        self.load_editor(window, cx);
+        self.prune_tabs();
+        let active = self.db.setting(&format!("selected.{id}")).and_then(|value| TabKey::decode(&value)).filter(|tab| self.open_tabs.contains(tab));
+        self.active_tab = None;
+        self.selected_id = None;
+        match active {
+            Some(tab) => self.activate(tab, window, cx),
+            None => self.load_editor(window, cx),
+        }
+                self.load_editor(window, cx);
         cx.notify();
     }
 
@@ -443,11 +492,14 @@ impl MarsApp {
             self.items = items;
             self.environments = environments;
         }
-        let requests: HashSet<i64> = self.items.iter().filter(|item| item.kind == ItemKind::Request).map(|item| item.id).collect();
-        self.open_tabs.retain(|id| requests.contains(id));
-        if self.selected().is_none() && self.selected_id.is_some() {
-            self.selected_id = self.open_tabs.last().copied();
-            self.load_editor(window, cx);
+        self.prune_tabs();
+        if self.active_tab.is_some_and(|tab| !self.open_tabs.contains(&tab)) {
+            self.active_tab = None;
+            self.selected_id = None;
+            match self.open_tabs.last().copied() {
+                Some(tab) => self.activate(tab, window, cx),
+                None => self.load_editor(window, cx),
+            }
         }
         cx.notify();
     }
@@ -460,18 +512,47 @@ impl MarsApp {
         cx.notify();
     }
 
+    fn prune_tabs(&mut self) {
+        let requests: HashSet<i64> = self.items.iter().filter(|item| item.kind == ItemKind::Request).map(|item| item.id).collect();
+        let mocks: HashSet<i64> = self.mocks.servers.iter().map(|server| server.id).collect();
+        let specs: HashSet<i64> = self.specs.rows.iter().map(|spec| spec.id).collect();
+        self.open_tabs.retain(|tab| match tab {
+            TabKey::Request(id) => requests.contains(id),
+            TabKey::Mock(id) => mocks.contains(id),
+            TabKey::Spec(id) => specs.contains(id),
+        });
+        self.open_tabs.dedup();
+    }
+
     pub fn select(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_id == Some(id) {
+        self.activate(TabKey::Request(id), window, cx);
+    }
+
+    pub fn activate(&mut self, tab: TabKey, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_tab == Some(tab) {
             return;
         }
-        self.selected_id = Some(id);
-        if !self.open_tabs.contains(&id) {
-            self.open_tabs.push(id);
+        if !self.open_tabs.contains(&tab) {
+            self.open_tabs.push(tab);
+        }
+        self.active_tab = Some(tab);
+        match tab {
+            TabKey::Request(id) => {
+                self.selected_id = Some(id);
+                self.request_tab = RequestTab::Params;
+                self.response_tab = ResponseTab::Body;
+                self.load_editor(window, cx);
+            }
+            TabKey::Mock(id) => {
+                self.selected_id = None;
+                self.load_mock(id, window, cx);
+            }
+            TabKey::Spec(id) => {
+                self.selected_id = None;
+                self.load_spec(id, window, cx);
+            }
         }
         self.save_tabs();
-        self.request_tab = RequestTab::Params;
-        self.response_tab = ResponseTab::Body;
-        self.load_editor(window, cx);
         cx.notify();
     }
 
@@ -492,7 +573,7 @@ impl MarsApp {
     pub fn load_response(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (body, headers) = match self.selected_id.and_then(|id| self.responses.get(&id)) {
             Some(ResponseState::Done(response)) => (
-                pretty(&response.body),
+                if self.response_raw { response.body.clone() } else { pretty(&response.body) },
                 response.headers.iter().map(|(name, value)| format!("{name}: {value}")).collect::<Vec<_>>().join("\n"),
             ),
             Some(ResponseState::Failed(error)) => (error.clone(), String::new()),
@@ -562,13 +643,19 @@ impl MarsApp {
         self.edit_request(window, cx, |data| data.auth.mode = mode);
     }
 
+    pub fn set_response_raw(&mut self, raw: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.response_raw = raw;
+        self.load_response(window, cx);
+        cx.notify();
+    }
+
     pub fn copy_response(&mut self, cx: &mut Context<Self>) {
         let Some(ResponseState::Done(response)) = self.selected_id.and_then(|id| self.responses.get(&id)) else {
             return;
         };
         let text = match self.response_tab {
-            ResponseTab::Body => pretty(&response.body),
-            ResponseTab::Headers => response.headers.iter().map(|(name, value)| format!("{name}: {value}")).collect::<Vec<_>>().join("\n"),
+            ResponseTab::Body => if self.response_raw { response.body.clone() } else { pretty(&response.body) },
+            ResponseTab::Headers | ResponseTab::Cookies | ResponseTab::Timeline => response.headers.iter().map(|(name, value)| format!("{name}: {value}")).collect::<Vec<_>>().join("\n"),
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.notify_ok("Copied to the clipboard");
@@ -593,6 +680,7 @@ impl MarsApp {
         let variables: Vec<KeyValue> =
             self.environments.iter().find(|environment| Some(environment.id) == self.environment_id).map(|environment| environment.variables.clone()).unwrap_or_default();
         let request = build_http_request(&data, &variables, DEFAULT_TIMEOUT_MS);
+        self.sent.insert(id, request.clone());
         let client = self.client.clone();
         self.next_send += 1;
         let token = self.next_send;
@@ -658,56 +746,59 @@ impl MarsApp {
         true
     }
 
-    fn save_tabs(&self) {
+    pub fn save_tabs(&self) {
         if let Some(workspace_id) = self.workspace_id {
-            let tabs = self.open_tabs.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(",");
+            let tabs = self.open_tabs.iter().map(|tab| tab.encode()).collect::<Vec<_>>().join(",");
             let _ = self.db.set_setting(&format!("tabs.{workspace_id}"), &tabs);
-            let _ = self.db.set_setting(&format!("selected.{workspace_id}"), &self.selected_id.map(|id| id.to_string()).unwrap_or_default());
+            let _ = self.db.set_setting(&format!("selected.{workspace_id}"), &self.active_tab.map(TabKey::encode).unwrap_or_default());
         }
     }
 
-    pub fn close_tab(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.open_tabs.iter().position(|tab| *tab == id) else {
+    pub fn close_tab(&mut self, tab: TabKey, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.open_tabs.iter().position(|open| *open == tab) else {
             return;
         };
         self.open_tabs.remove(index);
-        if self.selected_id == Some(id) {
-            self.selected_id = self.open_tabs.get(index).or(self.open_tabs.get(index.saturating_sub(1))).copied();
-            self.request_tab = RequestTab::Params;
-            self.response_tab = ResponseTab::Body;
-            self.load_editor(window, cx);
+        if self.active_tab == Some(tab) {
+            self.active_tab = None;
+            self.selected_id = None;
+            match self.open_tabs.get(index).or(self.open_tabs.get(index.saturating_sub(1))).copied() {
+                Some(next) => self.activate(next, window, cx),
+                None => self.load_editor(window, cx),
+            }
         }
         self.save_tabs();
         cx.notify();
     }
 
     pub fn close_current_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        match self.selected_id {
-            Some(id) => {
-                self.close_tab(id, window, cx);
+        match self.active_tab {
+            Some(tab) => {
+                self.close_tab(tab, window, cx);
                 true
             }
             None => false,
         }
     }
 
-    pub fn close_other_tabs(&mut self, keep: i64, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_tabs.retain(|id| *id == keep);
-        if self.selected_id != Some(keep) {
-            self.selected_id = Some(keep);
-            self.load_editor(window, cx);
-        }
+    pub fn close_other_tabs(&mut self, keep: TabKey, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_tabs.retain(|tab| *tab == keep);
+        self.activate(keep, window, cx);
         self.save_tabs();
         cx.notify();
     }
 
     pub fn cycle_tab(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(current) = self.selected_id.and_then(|id| self.open_tabs.iter().position(|tab| *tab == id)) else {
+        let Some(current) = self.active_tab.and_then(|active| self.open_tabs.iter().position(|tab| *tab == active)) else {
             return;
         };
         let count = self.open_tabs.len() as isize;
         let next = self.open_tabs[((current as isize + step).rem_euclid(count)) as usize];
-        self.select(next, window, cx);
+        self.activate(next, window, cx);
+    }
+
+    pub fn environment_variables(&self) -> Vec<KeyValue> {
+        self.environments.iter().find(|environment| Some(environment.id) == self.environment_id).map(|environment| environment.variables.clone()).unwrap_or_default()
     }
 
     pub fn item_name(&self, id: i64) -> Option<(String, String)> {
@@ -800,7 +891,7 @@ impl MarsApp {
 
     pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search requests by name or URL"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search requests, run actions"));
         input.update(cx, |state, cx| state.focus(window, cx));
         let subscription = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::Change => {
@@ -874,7 +965,7 @@ impl MarsApp {
         let Some(Dialog::Search { input, selected, .. }) = &self.dialog else {
             return;
         };
-        let count = self.search_hits(&input.read(cx).value()).len();
+        let count = self.palette_items(&input.read(cx).value()).len();
         if count == 0 {
             return;
         }
@@ -889,14 +980,8 @@ impl MarsApp {
         let Some(Dialog::Search { input, selected, .. }) = &self.dialog else {
             return;
         };
-        let hits = self.search_hits(&input.read(cx).value());
-        let Some(hit) = hits.get(*selected) else {
-            return;
-        };
-        let id = hit.id;
-        self.dialog = None;
-        self.reveal(id);
-        self.select(id, window, cx);
+        let (query, index) = (input.read(cx).value().to_string(), *selected);
+        self.open_palette_item(index, &query, window, cx);
     }
 
     pub fn reveal(&mut self, id: i64) {

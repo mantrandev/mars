@@ -1,11 +1,12 @@
-use crate::theme::{DISPLAY_FONT, MONO_FONT, Palette, TAB_HEIGHT, UI_FONT};
+use crate::theme::{MONO_FONT, Palette, SUBTAB_HEIGHT, UI_FONT, glow, method_label};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
-    Outline,
     Primary,
+    Secondary,
+    Ghost,
     Danger,
 }
 
@@ -25,28 +26,34 @@ pub fn button(p: &Palette, id: impl Into<ElementId>, label: impl Into<SharedStri
         .px(px(12.))
         .rounded(px(6.))
         .font_family(UI_FONT)
-        .text_size(px(12.5))
+        .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
         .child(label.into());
+    let (hover, active) = (p.hover, p.active);
     let styled = match tone {
-        Tone::Outline => base.border_1().border_color(p.line2).text_color(p.text),
-        Tone::Primary => base.px(px(16.)).bg(p.accent).text_color(p.on_accent).font_weight(FontWeight::SEMIBOLD),
-        Tone::Danger => base.px(px(16.)).bg(p.danger_bg).border_1().border_color(p.danger_line).text_color(p.danger).font_weight(FontWeight::SEMIBOLD),
+        Tone::Primary => base
+            .bg(linear_gradient(180., linear_color_stop(p.grad_from, 0.), linear_color_stop(p.grad_to, 1.)))
+            .text_color(p.on_accent)
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(!disabled, |this| this.shadow(glow(p))),
+        Tone::Secondary => base.bg(p.elevated).border_1().border_color(p.border).text_color(p.text),
+        Tone::Ghost => base.text_color(p.text2),
+        Tone::Danger => base.bg(p.danger_solid).text_color(gpui_kit::white()).font_weight(FontWeight::SEMIBOLD),
     };
     if disabled {
-        return styled.opacity(0.45).cursor_default();
+        return styled.opacity(0.4).cursor_default();
     }
-    let hover = p.hover;
-    let accent = p.accent;
+    let (elevated_hover, text) = (p.elevated_hover, p.text);
     match tone {
-        Tone::Primary | Tone::Danger => styled.cursor_pointer().hover(|style| style.opacity(0.9)).active(|style| style.opacity(0.8)),
-        Tone::Outline => styled.cursor_pointer().hover(move |style| style.bg(hover)).active(move |style| style.border_color(accent.opacity(0.5))),
+        Tone::Primary | Tone::Danger => styled.cursor_pointer().hover(|style| style.opacity(0.92)).active(|style| style.opacity(0.82)),
+        Tone::Secondary => styled.cursor_pointer().hover(move |style| style.bg(elevated_hover)).active(move |style| style.bg(active)),
+        Tone::Ghost => styled.cursor_pointer().hover(move |style| style.bg(hover).text_color(text)).active(move |style| style.bg(active)),
     }
 }
 
 pub fn icon_button(p: &Palette, id: impl Into<ElementId>, path: &'static str, size: f32, box_size: f32) -> Stateful<Div> {
-    let hover = p.hover;
+    let (hover, active) = (p.hover, p.active);
     div()
         .id(id)
         .flex()
@@ -57,46 +64,78 @@ pub fn icon_button(p: &Palette, id: impl Into<ElementId>, path: &'static str, si
         .rounded(px(6.))
         .cursor_pointer()
         .hover(move |style| style.bg(hover))
-        .child(svg().path(path).size(px(size)).text_color(p.muted))
+        .active(move |style| style.bg(active))
+        .child(svg().path(path).size(px(size)).text_color(p.text3))
 }
 
-pub fn kicker(p: &Palette, text: impl Into<SharedString>) -> Div {
-    div().font_family(DISPLAY_FONT).text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(p.dim).child(text.into())
+pub fn kbd(p: &Palette, keys: impl Into<SharedString>) -> Div {
+    div()
+        .flex_none()
+        .px(px(5.))
+        .h(px(18.))
+        .flex()
+        .items_center()
+        .rounded(px(4.))
+        .bg(p.hover)
+        .border_1()
+        .border_color(p.border_subtle)
+        .font_family(MONO_FONT)
+        .text_size(px(10.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(p.text2)
+        .child(keys.into())
+}
+
+pub fn section_label(p: &Palette, text: impl Into<SharedString>) -> Div {
+    div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(p.text2).child(text.into())
 }
 
 pub fn title(p: &Palette, text: impl Into<SharedString>) -> Div {
-    div().font_family(DISPLAY_FONT).text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(text.into())
+    div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(text.into())
 }
 
-pub fn select_box(p: &Palette, id: impl Into<ElementId>, height: f32) -> Stateful<Div> {
-    let accent = p.accent;
+pub fn method_text(p: &Palette, method: &str, size: f32) -> Div {
+    div().flex_none().font_family(MONO_FONT).text_size(px(size)).font_weight(FontWeight::SEMIBOLD).text_color(p.method(method)).child(method_label(method))
+}
+
+pub fn method_chip(p: &Palette, method: &str) -> Div {
+    let color = p.method(method);
     div()
-        .id(id)
-        .flex()
         .flex_none()
+        .flex()
         .items_center()
-        .gap(px(8.))
-        .h(px(height))
-        .pl(px(12.))
-        .pr(px(10.))
-        .bg(p.field)
-        .border_1()
-        .border_color(p.line2)
-        .rounded(px(6.))
-        .font_family(UI_FONT)
-        .text_size(px(12.5))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(p.text)
-        .cursor_pointer()
-        .hover(move |style| style.border_color(accent.opacity(0.45)))
+        .h(px(22.))
+        .px(px(7.))
+        .rounded(px(5.))
+        .bg(p.soft(color))
+        .font_family(MONO_FONT)
+        .text_size(px(11.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(color)
+        .child(method.to_string())
 }
 
-pub fn select_text(label: impl Into<SharedString>) -> Div {
-    div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label.into())
+pub fn status_pill(p: &Palette, text: impl Into<SharedString>, color: Hsla) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .h(px(22.))
+        .px(px(8.))
+        .rounded(px(11.))
+        .bg(p.soft(color))
+        .font_family(MONO_FONT)
+        .text_size(px(11.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(color)
+        .child(div().size(px(6.)).rounded_full().bg(color))
+        .child(text.into())
 }
 
 pub fn count_badge(p: &Palette, count: usize) -> Div {
     div()
+        .flex_none()
         .min_w(px(16.))
         .h(px(16.))
         .px(px(4.))
@@ -104,11 +143,10 @@ pub fn count_badge(p: &Palette, count: usize) -> Div {
         .items_center()
         .justify_center()
         .rounded(px(8.))
-        .bg(p.line)
-        .text_color(p.soft)
+        .bg(p.hover)
         .font_family(MONO_FONT)
         .text_size(px(10.5))
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(p.text2)
         .child(count.to_string())
 }
 
@@ -116,57 +154,45 @@ pub fn tab(p: &Palette, id: impl Into<ElementId>, label: impl Into<SharedString>
     let text = p.text;
     div()
         .id(id)
+        .relative()
         .flex()
         .flex_none()
         .items_center()
         .gap(px(6.))
-        .h(px(TAB_HEIGHT - 1.))
+        .h(px(SUBTAB_HEIGHT))
         .px(px(10.))
-        .font_family(UI_FONT)
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
-        .border_b_2()
-        .border_color(if active { p.accent } else { transparent_black() })
-        .text_color(if active { p.text } else { p.muted })
+        .text_color(if active { p.text } else { p.text3 })
         .cursor_pointer()
         .when(!active, |this| this.hover(move |style| style.text_color(text)))
         .child(label.into())
         .when(count > 0, |this| this.child(count_badge(p, count)))
+        .when(active, |this| this.child(div().absolute().bottom_0().left(px(10.)).right(px(10.)).h(px(2.)).rounded_t(px(2.)).bg(p.accent)))
 }
 
 pub fn checkbox(p: &Palette, checked: bool, faded: bool) -> Div {
     div()
-        .size(px(16.))
+        .size(px(14.))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
         .rounded(px(4.))
-        .border_1()
         .map(|this| {
             if checked {
-                this.bg(p.accent).border_color(p.accent).child(icon("ui/check.svg", 12., p.on_accent))
+                this.bg(p.accent).child(icon("ui/check.svg", 10., p.on_accent))
             } else {
-                this.bg(p.field).border_color(p.line2)
+                this.border_1().border_color(p.border_strong)
             }
         })
-        .when(faded, |this| this.opacity(0.4))
+        .when(faded, |this| this.opacity(0.35))
 }
 
-pub fn card(p: &Palette) -> Div {
-    div().flex().flex_col().items_start().gap(px(8.)).p(px(14.)).bg(p.field).border_1().border_color(p.line).rounded(px(10.))
+pub fn dot(color: Hsla) -> Div {
+    div().size(px(7.)).flex_none().rounded_full().bg(color)
 }
 
-pub fn pill(text: impl Into<SharedString>, background: Hsla, color: Hsla) -> Div {
-    div()
-        .flex_none()
-        .px(px(8.))
-        .py(px(2.))
-        .rounded(px(5.))
-        .bg(background)
-        .text_color(color)
-        .font_family(MONO_FONT)
-        .text_size(px(12.))
-        .font_weight(FontWeight::BOLD)
-        .child(text.into())
+pub fn empty_note(p: &Palette, text: impl Into<SharedString>) -> Div {
+    div().flex().items_center().justify_center().py(px(28.)).text_size(px(12.5)).text_color(p.text3).child(text.into())
 }
